@@ -114,48 +114,28 @@ def test_privileged_failure_shows_stderr_tail(monkeypatch):
     assert "boom" in shown[0] and shown[1] == "tenon exited with 2"
 
 
-CAPS = ('{"capabilities":[{"id":"b","desc":"B tool","layer":"public","selected":false,"active":false},'
-        '{"id":"a","desc":"A tool","layer":"public","selected":true,"active":true}]}')
-
-
-def test_settings_window_lists_filters_and_diffs_the_selection():
-    qt = QApplication.instance() or QApplication([])
-    window = tray_app.SettingsWindow(lambda: None)
-    window.show_capabilities(tray_app.parse_capabilities(CAPS))
-    assert [window.tree.topLevelItem(i).text(0) for i in range(2)] == ["a", "b"]
-    assert window.tree.topLevelItem(0).text(3) == "active"
-    window.tree.topLevelItem(1).setCheckState(0, tray_app.Qt.CheckState.Checked)
-    window.tree.topLevelItem(0).setCheckState(0, tray_app.Qt.CheckState.Unchecked)
-    assert tray_app.selection_commands(window.selected, window.wanted(), window.offerable) == [
-        ["capabilities", "select", "b"], ["capabilities", "deselect", "a"]]
-    window.filter.setText("A tool")
-    assert not window.tree.topLevelItem(0).isHidden() and window.tree.topLevelItem(1).isHidden()
-    qt.processEvents()
-
-
-def test_settings_window_greys_selected_unavailable_and_blocks_reticking():
+def test_settings_window_builds_and_loads_every_page_through_the_runner(cli):
     QApplication.instance() or QApplication([])
-    window = tray_app.SettingsWindow(lambda: None)
-    window.show_capabilities(tray_app.parse_capabilities(
-        '{"capabilities":[{"id":"m","layer":"p","selected":true,"active":false,"offerable":false},'
-        '{"id":"h","layer":"p","selected":false,"active":false,"offerable":false}]}'))
-    assert window.tree.topLevelItemCount() == 1 and "1 for other systems hidden" in window.status.text()
-    item = window.tree.topLevelItem(0)
-    assert item.text(3) == "Not available on this system"
-    item.setCheckState(0, tray_app.Qt.CheckState.Unchecked)
-    item.setCheckState(0, tray_app.Qt.CheckState.Checked)
-    assert item.checkState(0) is tray_app.Qt.CheckState.Unchecked
+    window = tray_app.SettingsWindow(lambda: None, cli)
+    window.present()
+    assert [args for args, _ in cli.calls] == [["capabilities", "--json"], ["layers", "list", "--json"],
+                                               ["questions", "--json"], ["version", "--json"]]
+    cli.finish(3, 0, '{"schema": 1, "engine": {"commit": "abcdef0123456789"}, "runtime": {"behind": false}}')
+    assert window.version.text() == "Engine abcdef012345"
+    cli.calls.clear()
+    window.layers.changed.emit()
+    assert sorted(args[0] for args, _ in cli.calls) == ["capabilities", "questions"]
 
 
-def test_menu_shows_schedule_and_capabilities(monkeypatch):
+def test_menu_shows_schedule_and_settings(monkeypatch):
     qt = QApplication.instance() or QApplication([])
     tray = tray_app.TrayApp(qt)
     monkeypatch.setattr(tray, "refresh", lambda: None)
     tray.view = tray_app.load_view({"schedule": {"upgrade": "11:00", "check": "12:00"}})
     tray.on_menu_about_to_show()
     texts = [a.text() for a in tray.menu.actions()]
-    assert "Next: upgrade 11:00 \u00b7 check 12:00" in texts and "Capabilities\u2026" in texts
-    assert "Apply now" in texts
+    assert "Next: upgrade 11:00 \u00b7 check 12:00" in texts and "Open Settings\u2026" in texts
+    assert "Capabilities\u2026" not in texts and "Apply now" in texts
 
 
 def test_fallback_timer_re_adds_watches(monkeypatch):
@@ -309,7 +289,7 @@ def test_exit_75_says_a_run_is_in_progress_and_other_codes_show_stderr(monkeypat
     tray.on_run_finished(0, Process())
     tray.on_run_finished(75, Process())
     tray.on_run_finished(1, Process())
-    assert shown == ["A run is already in progress", "a\nb\nboom"]
+    assert shown == ["tenon is busy, try again", "a\nb\nboom"]
 
 
 def test_quit_asks_only_while_our_run_is_active(monkeypatch):

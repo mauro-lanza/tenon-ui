@@ -13,13 +13,14 @@ from PySide6.QtCore import QFileSystemWatcher, QPointF, QProcess, QRectF, Qt, QT
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon,
                            QPainter, QPainterPath, QPen, QPixmap, QTextCursor)
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
 
-from tenon_ui.state import (BUSY_MESSAGE, CLI, LOG_DIR, STATE_DIR, UPDATE_MESSAGE, Capability, Health, Orphan, View,
-                            forget_args, latest_log, listed_capabilities, load_view, needs_force, needs_password, next_log_chunk,
-                            orphan_count, parse_capabilities, parse_orphans, parse_report, parse_results,
-                            password_outcome, remove_args, schema_too_new, selection_commands, stderr_tail)
+from tenon_ui.pages import CapabilitiesPage, CliResult, CliRunner, LayersPage, QuestionsPage, show_failure
+from tenon_ui.state import (BUSY_MESSAGE, CLI, LOG_DIR, STATE_DIR, UPDATE_MESSAGE, Health, Orphan, View, forget_args,
+                            latest_log, load_view, needs_force, needs_password, next_log_chunk, orphan_count,
+                            parse_orphans, parse_report, parse_results, parse_version, password_outcome, remove_args,
+                            schema_too_new, failure_message)
 
 AGENT_LABEL = "com.tenon.ui"
 LOG_MAX_LINES = 20_000
@@ -186,126 +187,36 @@ def activate_window(window: QWidget) -> None:
 
 
 class SettingsWindow(QWidget):
-    """Checkbox per capability; Apply writes the selection diff through the CLI, then offers a run."""
+    """Capabilities, layers and questions pages over one CLI runner, plus the engine version."""
 
-    def __init__(self, apply_now) -> None:
+    def __init__(self, apply_now, runner: CliRunner) -> None:
         super().__init__()
-        self.apply_now = apply_now
-        self.setWindowTitle("tenon capabilities")
+        self.runner = runner
+        self.setWindowTitle("tenon settings")
         self.resize(760, 560)
-        self.selected: set[str] = set()
-        self.queue: list[list[str]] = []
-        self.process: QProcess | None = None
-
-        self.filter = QLineEdit(placeholderText="Filter")
-        self.filter.textChanged.connect(self.apply_filter)
-        self.tree = QTreeWidget(columnCount=4)
-        self.tree.setHeaderLabels(["Capability", "Description", "Layer", ""])
-        self.tree.setRootIsDecorated(False)
-        self.offerable: set[str] = set()
-        self.tree.itemChanged.connect(self.keep_unavailable_unticked)
-        self.apply_button = QPushButton("Apply")
-        self.apply_button.clicked.connect(self.save)
-        note = QLabel("Deselecting a capability stops managing it; nothing is uninstalled.")
-        self.status = QLabel("Loading\u2026")
-        bottom = QHBoxLayout()
-        bottom.addWidget(note, 1)
-        bottom.addWidget(self.apply_button)
+        self.capabilities = CapabilitiesPage(runner, apply_now)
+        self.layers = LayersPage(runner)
+        self.questions = QuestionsPage(runner)
+        self.pages = (self.capabilities, self.layers, self.questions)
+        self.layers.changed.connect(self.capabilities.load)
+        self.layers.changed.connect(self.questions.load)
+        tabs = QTabWidget()
+        for page, title in zip(self.pages, ("Capabilities", "Layers", "Questions")):
+            tabs.addTab(page, title)
+        self.version = QLabel()
         layout = QVBoxLayout(self)
-        for part in (self.filter, self.tree, self.status):
-            layout.addWidget(part)
-        layout.addLayout(bottom)
+        layout.addWidget(tabs)
+        layout.addWidget(self.version)
 
     def present(self) -> None:
-        self.load()
+        for page in self.pages:
+            page.load()
+        self.runner.run(["version", "--json"], self.on_version, self)
         activate_window(self)
 
-    def load(self) -> None:
-        process = QProcess(self)
-        process.finished.connect(lambda code, _: self.on_loaded(code, process))
-        process.errorOccurred.connect(lambda error: error is QProcess.ProcessError.FailedToStart
-                                      and self.status.setText("tenon is not installed"))
-        process.start(str(CLI), ["capabilities", "--json"])
-
-    def on_loaded(self, code: int, process: QProcess) -> None:
-        text = bytes(process.readAllStandardOutput()).decode(errors="replace")
-        try:
-            too_new = schema_too_new(json.loads(text))
-        except json.JSONDecodeError:
-            too_new = False
-        caps = parse_capabilities(text) if code == 0 else None
-        if too_new:
-            self.status.setText(UPDATE_MESSAGE)
-            return
-        if caps is None:
-            self.status.setText("Could not read capabilities")
-            return
-        self.show_capabilities(caps)
-
-    def show_capabilities(self, caps: list[Capability]) -> None:
-        self.tree.clear()
-        self.selected = {c.id for c in caps if c.selected}
-        shown, hidden = listed_capabilities(caps)
-        self.offerable = {c.id for c in shown if c.offerable}
-        self.tree.blockSignals(True)
-        for cap in shown:
-            status = "active" if cap.active else ""
-            item = QTreeWidgetItem([cap.id, cap.desc, cap.layer, status if cap.offerable else "Not available on this system"])
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            if not cap.offerable:
-                item.setForeground(0, self.palette().placeholderText())
-                for column in range(1, 4):
-                    item.setForeground(column, self.palette().placeholderText())
-            item.setCheckState(0, Qt.CheckState.Checked if cap.selected else Qt.CheckState.Unchecked)
-            self.tree.addTopLevelItem(item)
-        self.tree.blockSignals(False)
-        for column in range(4):
-            self.tree.resizeColumnToContents(column)
-        self.status.setText(f"{len(shown)} capabilities" + (f", {hidden} for other systems hidden" if hidden else ""))
-        self.apply_filter(self.filter.text())
-
-    def keep_unavailable_unticked(self, item: QTreeWidgetItem) -> None:
-        if item.text(0) not in self.offerable and item.checkState(0) is Qt.CheckState.Checked:
-            self.tree.blockSignals(True)
-            item.setCheckState(0, Qt.CheckState.Unchecked)
-            self.tree.blockSignals(False)
-
-    def apply_filter(self, text: str) -> None:
-        needle = text.lower()
-        for row in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(row)
-            item.setHidden(bool(needle) and not any(needle in item.text(c).lower() for c in range(3)))
-
-    def wanted(self) -> set[str]:
-        items = (self.tree.topLevelItem(row) for row in range(self.tree.topLevelItemCount()))
-        return {item.text(0) for item in items if item.checkState(0) is Qt.CheckState.Checked}
-
-    def save(self) -> None:
-        self.queue = selection_commands(self.selected, self.wanted(), self.offerable)
-        self.apply_button.setEnabled(False)
-        self.run_next()
-
-    def run_next(self) -> None:
-        if not self.queue:
-            self.apply_button.setEnabled(True)
-            self.load()
-            answer = QMessageBox.question(self, "tenon", "Selection saved. Apply now?")
-            if answer == QMessageBox.StandardButton.Yes:
-                self.apply_now()
-            return
-        process = self.process = QProcess(self)
-        process.finished.connect(lambda code, _: self.on_command_finished(code, process))
-        process.start(str(CLI), self.queue.pop(0))
-
-    def on_command_finished(self, code: int, process: QProcess) -> None:
-        if code != 0:
-            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
-            QMessageBox.critical(self, "tenon", error or f"tenon exited with {code}")
-            self.queue.clear()
-            self.apply_button.setEnabled(True)
-            self.load()
-            return
-        self.run_next()
+    def on_version(self, result: CliResult) -> None:
+        version = parse_version(result.out) if result.code == 0 else None
+        self.version.setText(version.line if version else "")
 
 
 class OrphansWindow(QWidget):
@@ -439,7 +350,7 @@ class OrphansWindow(QWidget):
             return
         results = parse_results(out)
         if results is None:
-            QMessageBox.critical(self, "tenon", stderr_tail(err) or f"tenon exited with {code}")
+            QMessageBox.critical(self, "tenon", failure_message(code, err))
         else:
             labels = {o.id: o.label for o in self.orphans}
             lines = [f"{'OK' if ok else 'Failed'}: {labels.get(id_, id_)}{'' if ok or not message else f': {message}'}"
@@ -483,6 +394,7 @@ class TrayApp:
         self.log_window: LogWindow | None = None
         self.settings_window: SettingsWindow | None = None
         self.orphans_window: OrphansWindow | None = None
+        self.cli = CliRunner(CLI)
         self.runner: QProcess | None = None
         self.tray = QSystemTrayIcon()
         self.update_icon()
@@ -566,7 +478,7 @@ class TrayApp:
 
     def show_settings(self) -> None:
         if self.settings_window is None:
-            self.settings_window = SettingsWindow(self.start_apply)
+            self.settings_window = SettingsWindow(self.start_apply, self.cli)
         self.settings_window.present()
 
     def show_orphans(self) -> None:
@@ -603,11 +515,7 @@ class TrayApp:
         self.refresh()
         if code == 0:
             return
-        if password_outcome(code) == "busy":
-            QMessageBox.information(None, "tenon", BUSY_MESSAGE)
-            return
-        error = stderr_tail(bytes(process.readAllStandardError()).decode(errors="replace"))
-        QMessageBox.critical(None, "tenon", error or f"tenon exited with {code}")
+        show_failure(None, CliResult(code, "", bytes(process.readAllStandardError()).decode(errors="replace")))
 
     def request_quit(self) -> None:
         if self.runner is not None and self.runner.state() != QProcess.ProcessState.NotRunning:
@@ -636,11 +544,8 @@ class TrayApp:
                               QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel)
             if box.exec() == QMessageBox.StandardButton.Retry:
                 self.run_with_password(args)
-        elif outcome == "busy":
-            QMessageBox.information(None, "tenon", BUSY_MESSAGE)
         elif code != 0:
-            error = stderr_tail(bytes(process.readAllStandardError()).decode(errors="replace"))
-            QMessageBox.critical(None, "tenon", error or f"tenon exited with {code}")
+            show_failure(None, CliResult(code, "", bytes(process.readAllStandardError()).decode(errors="replace")))
 
     def show_log(self) -> None:
         if self.log_window is None:
@@ -729,7 +634,7 @@ class TrayApp:
             upgrade.setEnabled(idle)
             upgrade.triggered.connect(self.start_upgrade)
             menu.addAction(upgrade)
-        settings = QAction("Capabilities\u2026", menu)
+        settings = QAction("Open Settings\u2026", menu)
         settings.triggered.connect(self.show_settings)
         menu.addAction(settings)
         orphans = orphan_count(self.report)

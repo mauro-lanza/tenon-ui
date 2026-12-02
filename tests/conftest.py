@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import QProcess
 
 from tenon_ui import app as tray_app
+from tenon_ui import pages
 
 KEPT: list = []
 
@@ -20,7 +21,8 @@ def keeping(init):
 def pytest_configure(config):
     """PySide crashes when connected Qt objects are destroyed in arbitrary order (refcount or GC), so none are."""
     gc.disable()
-    for cls in (tray_app.TrayApp, tray_app.OrphansWindow, tray_app.SettingsWindow, tray_app.LogWindow):
+    for cls in (tray_app.TrayApp, tray_app.OrphansWindow, tray_app.SettingsWindow, tray_app.LogWindow,
+                pages.CliRunner, pages.CapabilitiesPage, pages.LayersPage, pages.QuestionsPage, pages.AddLayerDialog):
         cls.__init__ = keeping(cls.__init__)
 
 
@@ -33,6 +35,23 @@ def pytest_unconfigure(config):
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(getattr(config, "tenon_exit", 0))
+
+
+@pytest.fixture
+def cli():
+    """Stands in for CliRunner: records each call; `finish(n, code, out, err)` answers the n-th."""
+
+    class FakeCli:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, args, on_done, owner):
+            self.calls.append((args, on_done))
+
+        def finish(self, n, code, out="", err=""):
+            self.calls[n][1](pages.CliResult(code, out, err))
+
+    return FakeCli()
 
 
 @pytest.fixture(autouse=True)

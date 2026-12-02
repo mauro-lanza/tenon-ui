@@ -5,7 +5,6 @@ No Qt here, so it runs and tests without a display.
 
 import json
 import sys
-import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -13,8 +12,6 @@ from pathlib import Path
 STATE_DIR = Path.home() / ".local/state/tenon"
 CLI = Path.home() / ".local/bin/tenon"
 LOG_DIR = Path.home() / ("Library/Logs/tenon" if sys.platform == "darwin" else ".local/state/tenon/logs")
-# Past this with no new progress line, a run without an end marker was killed.
-STALLED_SECONDS = 300
 LISTED_FAILED = 6
 LISTED_CHANGED = 10
 SCHEMA_VERSION = 1
@@ -64,7 +61,14 @@ class Capability:
 EXIT_USAGE = 64
 EXIT_BAD_PASSWORD = 65
 EXIT_BUSY = 75
-BUSY_MESSAGE = "A run is already in progress"
+BUSY_MESSAGE = "tenon is busy, try again"
+
+
+def failure_message(code: int, err: str) -> str:
+    """What to tell the user about a failed CLI call: busy has fixed wording, usage errors (64) carry the CLI's own text."""
+    if code == EXIT_BUSY:
+        return BUSY_MESSAGE
+    return stderr_tail(err) or f"tenon exited with {code}"
 
 
 def schedule_line(report: dict | None) -> str:
@@ -80,8 +84,9 @@ def password_outcome(code: int) -> str:
 
 
 def schema_too_new(data: object) -> bool:
-    version = data.get("schema_version") if isinstance(data, dict) else None
-    return isinstance(version, int) and version > SCHEMA_VERSION
+    if not isinstance(data, dict):
+        return False
+    return any(isinstance(v, int) and v > SCHEMA_VERSION for v in (data.get("schema"), data.get("schema_version")))
 
 
 def stderr_tail(text: str, lines: int = 12) -> str:
@@ -118,6 +123,103 @@ def selection_commands(selected: set[str], wanted: set[str], offerable: set[str]
     if selected - wanted:
         commands.append(["capabilities", "deselect", *sorted(selected - wanted)])
     return commands
+
+
+@dataclass(frozen=True)
+class Layer:
+    name: str
+    repo: str
+    priority: int
+    ref: str | None
+    synced: bool
+
+
+@dataclass(frozen=True)
+class Question:
+    id: str
+    type: str
+    desc: str
+    default: str | None
+    options: tuple[str, ...]
+    layer: str
+    answer: str | None
+
+    @property
+    def shown_answer(self) -> str:
+        if self.answer is not None:
+            return self.answer
+        return f"{self.default} (default)" if self.default is not None else ""
+
+
+@dataclass(frozen=True)
+class EngineVersion:
+    commit: str
+    runtime_behind: bool | None
+
+    @property
+    def line(self) -> str:
+        behind = " \u00b7 runtime behind its pins, run: tenon apply --tags runtime" if self.runtime_behind else ""
+        return f"Engine {self.commit[:12]}{behind}" if self.commit else f"Engine version unknown{behind}"
+
+
+def _optional_text(value: object) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return None if value is None else str(value)
+
+
+def _parse_rows(text: str, key: str, build) -> list | None:
+    """Rows of one `--json` list output through `build`; None when it is not that or the schema is too new."""
+    try:
+        data = json.loads(text)
+        if schema_too_new(data):
+            return None
+        return [build(row) for row in data[key]]
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def parse_layers(text: str) -> list[Layer] | None:
+    """Parses `tenon layers list --json`, in the engine's order (lowest priority first)."""
+    return _parse_rows(text, "layers", lambda r: Layer(r["name"], r["repo"], int(r["priority"]),
+                                                      _optional_text(r.get("ref")), bool(r.get("synced"))))
+
+
+def parse_questions(text: str) -> list[Question] | None:
+    """Parses `tenon questions --json`."""
+    return _parse_rows(text, "questions", lambda r: Question(
+        r["id"], r.get("type") or "text", r.get("desc") or "", _optional_text(r.get("default")),
+        tuple(str(o) for o in r.get("options") or ()), r.get("layer") or "", _optional_text(r.get("answer"))))
+
+
+def parse_version(text: str) -> EngineVersion | None:
+    """Parses `tenon version --json`."""
+    try:
+        data = json.loads(text)
+        if schema_too_new(data):
+            return None
+        return EngineVersion(data["engine"].get("commit") or "", data["runtime"]["behind"])
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def add_layer_args(name: str, repo: str, priority: str, ref: str) -> list[str]:
+    """`tenon layers add` arguments; a blank priority or ref is left to the engine's default."""
+    return ["layers", "add", "--json", *(["--priority", priority] if priority else []),
+            *(["--ref", ref] if ref else []), "--", name, repo]
+
+
+def pin_args(name: str, ref: str) -> list[str]:
+    """`tenon layers pin` arguments; a blank ref unpins."""
+    return ["layers", "pin", "--json", "--", name, ref] if ref else ["layers", "pin", "--json", "--unpin", "--", name]
+
+
+def remove_layer_args(name: str) -> list[str]:
+    return ["layers", "remove", "--json", "--", name]
+
+
+def answer_args(question_id: str, value: str) -> list[str]:
+    return ["answer", "--json", "--", question_id, value]
 
 
 @dataclass(frozen=True)
@@ -205,7 +307,7 @@ class RunRow:
 
 
 def parse_report(text: str) -> dict | None:
-    """Parses `tenon status --json` output (the engine owns the staleness threshold)."""
+    """Parses `tenon status --json` output (the engine owns the staleness and stalled thresholds)."""
     try:
         report = json.loads(text)
     except json.JSONDecodeError:
@@ -255,36 +357,24 @@ def _run_row(entry: dict) -> RunRow:
     return RunRow(text, Path(log) if log and Path(log).exists() else None)
 
 
-def _running(report: dict | None, progress: list[dict], progress_age: float | None) -> dict | None:
-    """The run in progress: `current_run` (run.lock is the truth) when the engine reports it, else progress.jsonl."""
-    live = progress if progress and progress[-1].get("event") != "end" else []
-    if report and "current_run" in report:
-        current = report["current_run"]
-        if not current:
-            return None
-        last = live[-1] if live else {}
-        total = current.get("total") or (live[0].get("total_estimate") or 0 if live else 0)
-        launching = current.get("phase") == "launching"
-        return {"mode": current.get("mode") or "?", "launching": launching, "stalled": current.get("phase") == "stalled",
-                "indeterminate": bool(current.get("indeterminate")) or launching or not total,
-                "n": last.get("n") or current.get("n") or 0, "total": total,
-                "task": last.get("task") or current.get("task") or "", "log": current.get("log")}
-    if not live or progress_age is None or progress_age >= STALLED_SECONDS:
+def _running(report: dict | None) -> dict | None:
+    """The run in progress, exactly as the engine reports it in `current_run` (run.lock is the truth); null fields stay empty."""
+    current = (report or {}).get("current_run")
+    if not current:
         return None
-    head, last = live[0], live[-1]
-    launching = head.get("event") == "launching"
-    total = head.get("total_estimate") or 0
-    return {"mode": head.get("mode", "?"), "launching": launching, "stalled": False,
-            "indeterminate": launching or not total, "n": last.get("n", 0), "total": total,
-            "task": last.get("task", ""), "log": head.get("log")}
+    total = current.get("total") or 0
+    launching = current.get("phase") == "launching"
+    return {"mode": current.get("mode") or "?", "launching": launching, "stalled": current.get("phase") == "stalled",
+            "indeterminate": bool(current.get("indeterminate")) or launching or not total,
+            "n": current.get("n") or 0, "total": total,
+            "task": current.get("task") or "", "log": current.get("log")}
 
 
-def build_view(report: dict | None, progress: list[dict], progress_age: float | None,
-               history: list[dict], manifest: dict | None) -> View:
+def build_view(report: dict | None, history: list[dict], manifest: dict | None) -> View:
     if schema_too_new(report):
         return View(Health.UNKNOWN, None, UPDATE_MESSAGE, "", "", (), (), "", "", None, False, 0, (), "", False, None)
     status = (report or {}).get("last_run")
-    run = _running(report, progress, progress_age)
+    run = _running(report)
     failed = tuple(_label(e) for e in (status or {}).get("failed") or [])
     changed = tuple(_label(e) for e in (status or {}).get("changed") or [])
     # `changed` under check means drift; under apply it means drift repaired.
@@ -370,11 +460,5 @@ def next_log_chunk(log_dir: Path, shown: Path | None, offset: int,
 
 
 def load_view(report: dict | None, state_dir: Path = STATE_DIR) -> View:
-    progress_file = state_dir / "progress.jsonl"
-    try:
-        progress_age = time.time() - progress_file.stat().st_mtime
-    except OSError:
-        progress_age = None
-    return build_view(report, read_jsonl(progress_file), progress_age,
-                      read_jsonl(state_dir / "history.jsonl")[-10:],
+    return build_view(report, read_jsonl(state_dir / "history.jsonl")[-10:],
                       read_json(state_dir / "managed-paths.json"))

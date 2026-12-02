@@ -1,0 +1,49 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # The contract test runs the real CLI from a sibling tenon checkout.
+      - uses: actions/checkout@v5
+        with:
+          repository: mauro-lanza/tenon
+          path: tenon
+
+      - name: Install prerequisites
+        run: brew install yq uv
+
+      # The same pins bootstrap.sh installs, read from runtime.yml. The contract test finds the runtime here.
+      - name: Install the pinned runtime
+        run: |
+          set -euo pipefail
+          py="$(yq -r '.python' tenon/runtime.yml)"
+          core="$(yq -r '.ansible_core' tenon/runtime.yml)"
+          mitogen="$(yq -r '.mitogen' tenon/runtime.yml)"
+          rt="$HOME/.local/share/tenon/runtime"
+          uv python install "$py"
+          UV_TOOL_DIR="$rt/tools" UV_TOOL_BIN_DIR="$rt/bin" \
+            uv tool install --force --python "$py" --with "mitogen==${mitogen}" "ansible-core==${core}"
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+
+      - name: Run the tests
+        env:
+          TENON_ENGINE: ${{ github.workspace }}/tenon
+          QT_QPA_PLATFORM: offscreen
+        run: uv run --with pytest pytest -q -rs

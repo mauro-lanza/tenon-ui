@@ -17,14 +17,14 @@ def test_menu_has_upgrade_recent_runs_and_partial_note(monkeypatch):
     monkeypatch.setattr(tray_app.sys, "platform", "darwin")
     report = {"last_run": {"mode": "apply", "result": "ok", "partial": True}}
     history = [{"finished": "2026-11-25T09:00:00", "result": "ok"}]
-    tray.view = build_view(report, [], None, history, None)
+    tray.view = build_view(report, history, None)
     tray.on_menu_about_to_show()
     actions = {a.text(): a for a in tray.menu.actions()}
     assert actions[UPGRADE].isEnabled()
     assert "Partial run: only part of the machine was evaluated" in actions
     assert len(actions["Recent runs"].menu().actions()) == 1
 
-    tray.view = build_view(report, [{"event": "launching", "mode": "apply"}], 1.0, [], None)
+    tray.view = build_view({**report, "current_run": {"mode": "apply", "phase": "launching"}}, [], None)
     tray.on_menu_about_to_show()
     assert not {a.text(): a for a in tray.menu.actions()}[UPGRADE].isEnabled()
 
