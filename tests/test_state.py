@@ -169,14 +169,14 @@ def test_read_jsonl_skips_partial_line(tmp_path: Path):
 
 
 def current(**fields):
-    return {"schema_version": 1, "current_run": {"mode": "apply", "phase": "running", "total": 10, "n": 4,
+    return {"schema": 1, "current_run": {"mode": "apply", "phase": "running", "total": 10, "n": 4,
                                                  "task": "t", "log": "/l.log", **fields}}
 
 
 def test_current_run_drives_running_and_percent():
     view = build_view(current(), [], None)
     assert (view.health, view.percent, view.indeterminate, view.current_log) == (Health.RUNNING, 40, False, Path("/l.log"))
-    assert build_view({"schema_version": 1, "current_run": None}, [], None).health is Health.UNKNOWN
+    assert build_view({"schema": 1, "current_run": None}, [], None).health is Health.UNKNOWN
 
 
 def test_indeterminate_for_launching_flag_or_unknown_total_and_stalled_is_distinct():
@@ -188,13 +188,13 @@ def test_indeterminate_for_launching_flag_or_unknown_total_and_stalled_is_distin
 
 
 def test_the_view_shows_what_the_engine_reports_even_when_fields_are_null():
-    report = {"schema_version": 1, "current_run": {"mode": "apply", "phase": "launching", "n": 0, "task": None, "total": None}}
+    report = {"schema": 1, "current_run": {"mode": "apply", "phase": "launching", "n": 0, "task": None, "total": None}}
     view = build_view(report, [], None)
     assert (view.health, view.percent, view.detail, view.indeterminate) == (Health.RUNNING, None, "", True)
 
 
 def test_lock_just_taken_reports_all_nulls_as_running_indeterminate(tmp_path):
-    report = {"schema_version": 1, "current_run": {"run_id": None, "mode": None, "started": None, "log": None,
+    report = {"schema": 1, "current_run": {"run_id": None, "mode": None, "started": None, "log": None,
                                                    "task": None, "n": 0, "total": None}}
     view = build_view(report, [], None)
     assert (view.health, view.percent, view.indeterminate, view.current_log) == (Health.RUNNING, None, True, None)
@@ -204,10 +204,11 @@ def test_lock_just_taken_reports_all_nulls_as_running_indeterminate(tmp_path):
 
 
 def test_unknown_schema_asks_for_an_update():
-    for report in ({"schema_version": 2}, {"schema": 2}):
-        view = build_view(report, [], None)
-        assert view.health is Health.UNKNOWN and "Update tenon-ui" in view.headline
-    assert parse_capabilities('{"schema_version": 2, "capabilities": []}') is None
+    report = {"schema": 2}
+    view = build_view(report, [], None)
+    assert view.health is Health.UNKNOWN and "Update tenon-ui" in view.headline
+    assert parse_capabilities('{"schema_version": 2, "capabilities": []}') is not None
+    assert parse_capabilities('{"schema": 2, "capabilities": []}') is None
 
 
 def test_log_chunk_prefers_current_log(tmp_path):

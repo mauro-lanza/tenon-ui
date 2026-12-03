@@ -235,7 +235,7 @@ def test_log_window_streams_appends_and_switches_to_a_new_run(tmp_path, monkeypa
 
 
 def running_report(**fields):
-    return {"schema_version": 1, "current_run": {"mode": "apply", "phase": "running", "total": 10, "n": 2, **fields}}
+    return {"schema": 1, "current_run": {"mode": "apply", "phase": "running", "total": 10, "n": 2, **fields}}
 
 
 def test_poll_timer_runs_only_while_a_run_is_in_progress(monkeypatch):
@@ -246,7 +246,7 @@ def test_poll_timer_runs_only_while_a_run_is_in_progress(monkeypatch):
     assert tray.poll.isActive() and tray.health is Health.RUNNING
     tray.apply_report(running_report(phase="stalled"))
     assert tray.poll.isActive() and tray.health is Health.STALLED
-    tray.apply_report({"schema_version": 1, "current_run": None})
+    tray.apply_report({"schema": 1, "current_run": None})
     assert not tray.poll.isActive()
 
 
@@ -258,7 +258,7 @@ def test_run_finished_notifies_from_running_or_stalled(monkeypatch):
     monkeypatch.setattr(tray.tray, "showMessage", lambda *a: messages.append(a))
     for phase in ("running", "stalled"):
         tray.apply_report(running_report(phase=phase))
-        tray.apply_report({"schema_version": 1, "current_run": None})
+        tray.apply_report({"schema": 1, "current_run": None})
     assert len(messages) == 2
 
 

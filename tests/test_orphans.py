@@ -17,7 +17,7 @@ def row(id_, kind="file", manager=None, safe=True, **extra):
             "safe": safe, "reason": "why", **extra}
 
 
-FAKE = json.dumps({"schema_version": 1, "orphans": [row("a"), row("b", safe=False), row("c", "package", "cask")]})
+FAKE = json.dumps({"schema": 1, "orphans": [row("a"), row("b", safe=False), row("c", "package", "cask")]})
 
 
 def test_preselection_and_package_reason():
@@ -40,7 +40,7 @@ def test_command_building():
 
 def test_parsing():
     assert parse_orphans("nope") is None
-    assert parse_orphans(json.dumps({"schema_version": 2, "orphans": []})) is None
+    assert parse_orphans(json.dumps({"schema": 2, "orphans": []})) is None
     assert parse_results(json.dumps({"results": [{"id": "a", "ok": False, "message": "m"}]})) == [("a", False, "m")]
     assert parse_results("") is None
     assert orphan_count({"orphans": 3}) == 3 and orphan_count({}) == 0 and orphan_count(None) == 0
@@ -74,7 +74,7 @@ def test_window_model_and_remove_flow(monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *a: shown.append(a[2]))
     window.on_done(75, "", "")
     assert shown[-1] == tray_app.BUSY_MESSAGE
-    window.on_loaded(0, json.dumps({"schema_version": 2, "orphans": []}), "")
+    window.on_loaded(0, json.dumps({"schema": 2, "orphans": []}), "")
     assert window.status.text() == tray_app.UPDATE_MESSAGE
 
 

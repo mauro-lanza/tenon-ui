@@ -84,9 +84,11 @@ def password_outcome(code: int) -> str:
 
 
 def schema_too_new(data: object) -> bool:
+    """True when a CLI `--json` output carries a `schema` newer than this UI understands."""
     if not isinstance(data, dict):
         return False
-    return any(isinstance(v, int) and v > SCHEMA_VERSION for v in (data.get("schema"), data.get("schema_version")))
+    schema = data.get("schema")
+    return isinstance(schema, int) and schema > SCHEMA_VERSION
 
 
 def stderr_tail(text: str, lines: int = 12) -> str:

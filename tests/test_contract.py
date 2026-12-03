@@ -174,7 +174,7 @@ def test_a_held_lock_exits_75(engine):
 
 def test_status_carries_the_fields_the_view_reads(engine):
     report = state.parse_report(engine.tenon("status", "--json").out)
-    assert report["schema"] == report["schema_version"] == state.SCHEMA_VERSION
+    assert report["schema"] == state.SCHEMA_VERSION and "schema_version" not in report
     for field in ("current_run", "stale", "days_since_success", "schedule", "orphans", "last_run"):
         assert field in report
     assert report["current_run"] is None and report["last_run"] is None and state.orphan_count(report) == 0
