@@ -6,7 +6,6 @@ fails when CI is set."""
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -151,17 +150,17 @@ def test_usage_errors_exit_64_with_the_clis_text(engine):
 
 @contextmanager
 def held_lock(engine: Engine):
-    """Holds run.lock with a live pid, as a running tenon would; yields that pid."""
+    """Holds run.lock's flock from a live process, as a running tenon would; yields its pid."""
     lock = engine.root / "state/run.lock"
-    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    lock.mkdir()
-    (lock / "pid").write_text(str(holder.pid))
+    code = "import fcntl, os, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); f.truncate(0); f.write(str(os.getpid())); f.flush(); print('held', flush=True); time.sleep(60)"
+    holder = subprocess.Popen([sys.executable, "-c", code, str(lock)], stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == "held"
     try:
         yield holder.pid
     finally:
         holder.kill()
         holder.wait()
-        shutil.rmtree(lock)
+        holder.stdout.close()
 
 
 def test_a_held_lock_exits_75(engine):
