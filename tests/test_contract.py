@@ -193,6 +193,32 @@ def test_last_run_fields_drive_the_view(engine):
     assert (view.health, view.changed, "3.5s" in view.last_run) == (state.Health.DRIFT, ("/a",), True)
 
 
+def test_an_unreadable_last_run_is_a_warning_the_view_shows(engine):
+    last_run = engine.root / "state/last-run.json"
+    last_run.write_text("{not json")
+    try:
+        result = engine.tenon("status", "--json")
+    finally:
+        last_run.unlink()
+    report = state.parse_report(result.out)
+    assert result.code == 0 and report["last_run"] is None and report["warnings"]
+    view = state.load_view(report, engine.root / "state")
+    assert view.headline == report["warnings"][0] != "No run recorded yet"
+
+
+def test_a_missing_runtime_exits_1_with_a_one_line_message(engine):
+    python = engine.root / "tools/ansible-core/bin/python"
+    hidden = python.with_name("python.off")
+    python.rename(hidden)
+    try:
+        result = engine.tenon("status", "--json")
+    finally:
+        hidden.rename(python)
+    assert result.code == 1 and result.out == ""
+    assert len(result.err.strip().splitlines()) == 1 and "runtime is missing" in result.err
+    assert state.status_problem(result.code, result.err) == result.err.strip()
+
+
 def test_running_current_run_fields_drive_the_view(engine):
     progress = engine.root / "state/progress.jsonl"
     log = str(engine.root / "logs/x.log")

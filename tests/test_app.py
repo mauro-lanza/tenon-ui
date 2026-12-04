@@ -313,6 +313,39 @@ def test_quit_asks_only_while_our_run_is_active(monkeypatch):
     assert quits == [1, 1]
 
 
+class FakeStatus:
+    def __init__(self, out="", err=""):
+        self.out, self.err = out.encode(), err.encode()
+
+    def readAllStandardOutput(self):
+        return self.out
+
+    def readAllStandardError(self):
+        return self.err
+
+
+def test_failed_status_shows_the_clis_last_stderr_line_and_busy_does_not(monkeypatch):
+    qt = QApplication.instance() or QApplication([])
+    tray = tray_app.TrayApp(qt)
+    normal = tray_app.QProcess.ExitStatus.NormalExit
+    tray.status = FakeStatus(err="noise\ntenon: the engine runtime is missing (/x). Run bootstrap.sh\n")
+    tray.on_status_finished(1, normal)
+    assert tray.view.headline == "tenon: the engine runtime is missing (/x). Run bootstrap.sh"
+    assert tray.tray.toolTip() == f"tenon: {tray.view.headline}"
+    tray.status = FakeStatus(err="pid 7 holds the lock")
+    tray.on_status_finished(75, normal)
+    assert tray.view.headline == "No run recorded yet"
+
+
+def test_status_warnings_reach_the_tray_headline():
+    qt = QApplication.instance() or QApplication([])
+    tray = tray_app.TrayApp(qt)
+    tray.status = FakeStatus('{"schema": 1, "current_run": null, "last_run": null, '
+                             '"warnings": ["last-run.json is unreadable"]}')
+    tray.on_status_finished(0, tray_app.QProcess.ExitStatus.NormalExit)
+    assert tray.view.headline == "last-run.json is unreadable" and tray.report is not None
+
+
 def test_log_window_follows_the_current_run_log(tmp_path, monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(tray_app, "LOG_DIR", tmp_path)

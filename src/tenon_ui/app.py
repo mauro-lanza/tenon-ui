@@ -20,7 +20,7 @@ from tenon_ui.pages import CapabilitiesPage, CliResult, CliRunner, LayersPage, Q
 from tenon_ui.state import (BUSY_MESSAGE, CLI, LOG_DIR, STATE_DIR, UPDATE_MESSAGE, Health, Orphan, View, forget_args,
                             latest_log, load_view, needs_force, needs_password, next_log_chunk, orphan_count,
                             parse_orphans, parse_report, parse_results, parse_version, password_outcome, remove_args,
-                            schema_too_new, failure_message)
+                            schema_too_new, failure_message, status_problem)
 
 AGENT_LABEL = "com.tenon.ui"
 LOG_MAX_LINES = 20_000
@@ -573,12 +573,13 @@ class TrayApp:
         self.status_timeout.stop()
         ok = code == 0 and exit_status is QProcess.ExitStatus.NormalExit
         text = bytes(self.status.readAllStandardOutput()).decode(errors="replace")
-        self.apply_report(parse_report(text) if ok else None)
+        err = bytes(self.status.readAllStandardError()).decode(errors="replace")
+        self.apply_report(parse_report(text) if ok else None, "" if ok else status_problem(code, err))
 
-    def apply_report(self, report: dict | None) -> None:
+    def apply_report(self, report: dict | None, problem: str = "") -> None:
         previous = self.view
         self.report = report
-        self.show_view(load_view(report))
+        self.show_view(load_view(report, problem=problem))
         view = self.view
         finished = ((report or {}).get("last_run") or {}).get("finished")
         run_completed = report is not None and self.seen_report and finished != self.last_finished

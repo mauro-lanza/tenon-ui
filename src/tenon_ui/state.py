@@ -372,10 +372,18 @@ def _running(report: dict | None) -> dict | None:
             "task": current.get("task") or "", "log": current.get("log")}
 
 
-def build_view(report: dict | None, history: list[dict], manifest: dict | None) -> View:
+def status_problem(code: int, err: str) -> str:
+    """Tray headline for a failed `status --json`: the CLI's last stderr line; busy (75) is not a problem."""
+    if code == EXIT_BUSY:
+        return ""
+    return stderr_tail(err, 1) or failure_message(code, "")
+
+
+def build_view(report: dict | None, history: list[dict], manifest: dict | None, problem: str = "") -> View:
     if schema_too_new(report):
         return View(Health.UNKNOWN, None, UPDATE_MESSAGE, "", "", (), (), "", "", None, False, 0, (), "", False, None)
     status = (report or {}).get("last_run")
+    warnings = (report or {}).get("warnings") or []
     run = _running(report)
     failed = tuple(_label(e) for e in (status or {}).get("failed") or [])
     changed = tuple(_label(e) for e in (status or {}).get("changed") or [])
@@ -397,8 +405,10 @@ def build_view(report: dict | None, history: list[dict], manifest: dict | None) 
             detail = run["task"]
             if not run["indeterminate"]:
                 percent = min(100, 100 * run["n"] // run["total"])
+    elif problem:
+        health, headline, detail = Health.UNKNOWN, problem, ""
     elif status is None:
-        health, headline, detail = Health.UNKNOWN, "No run recorded yet", ""
+        health, headline, detail = Health.UNKNOWN, str(warnings[0]) if warnings else "No run recorded yet", ""
     elif failed or status.get("result") == "failed":
         health, headline, detail = Health.FAILED, f"{len(failed)} task(s) failed", ""
     elif stale:
@@ -407,6 +417,8 @@ def build_view(report: dict | None, history: list[dict], manifest: dict | None) 
         health, headline, detail = Health.DRIFT, f"{drift} item(s) would change", ""
     else:
         health, headline, detail = Health.OK, "In sync, no drift", ""
+    if warnings and not (run or problem or status is None):
+        detail = str(warnings[0])
 
     last_run = ""
     if status:
@@ -461,6 +473,6 @@ def next_log_chunk(log_dir: Path, shown: Path | None, offset: int,
     return log, start + len(complete), complete.decode(errors="replace"), replaced
 
 
-def load_view(report: dict | None, state_dir: Path = STATE_DIR) -> View:
+def load_view(report: dict | None, state_dir: Path = STATE_DIR, problem: str = "") -> View:
     return build_view(report, read_jsonl(state_dir / "history.jsonl")[-10:],
-                      read_json(state_dir / "managed-paths.json"))
+                      read_json(state_dir / "managed-paths.json"), problem)

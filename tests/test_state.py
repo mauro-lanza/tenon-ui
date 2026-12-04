@@ -4,7 +4,7 @@ from pathlib import Path
 from tenon_ui.state import (Health, add_layer_args, answer_args, build_view, failure_message, listed_capabilities,
                             next_log_chunk, parse_capabilities, parse_layers, parse_questions, parse_report,
                             parse_version, password_outcome, pin_args, read_jsonl, remove_layer_args, schedule_line,
-                            selection_commands)
+                            selection_commands, status_problem)
 
 
 def test_schedule_line_password_outcome_and_selection_diff():
@@ -209,6 +209,17 @@ def test_unknown_schema_asks_for_an_update():
     assert view.health is Health.UNKNOWN and "Update tenon-ui" in view.headline
     assert parse_capabilities('{"schema_version": 2, "capabilities": []}') is not None
     assert parse_capabilities('{"schema": 2, "capabilities": []}') is None
+
+
+def test_status_warnings_and_problems_reach_the_headline():
+    unread = {"schema": 1, "current_run": None, "last_run": None, "warnings": ["last-run.json is unreadable", "b"]}
+    assert build_view(unread, [], None).headline == "last-run.json is unreadable"
+    ok = build_view({**run(), "warnings": ["w1"]}, [], None)
+    assert (ok.health, ok.headline, ok.detail) == (Health.OK, "In sync, no drift", "w1")
+    broken = build_view(None, [], None, "tenon: the runtime is missing")
+    assert (broken.health, broken.headline) == (Health.UNKNOWN, "tenon: the runtime is missing")
+    assert status_problem(1, "a\ntenon: the runtime is missing\n") == "tenon: the runtime is missing"
+    assert status_problem(2, "") == "tenon exited with 2" and status_problem(75, "busy") == ""
 
 
 def test_log_chunk_prefers_current_log(tmp_path):
