@@ -27,7 +27,8 @@ Tests need no display (`QT_QPA_PLATFORM=offscreen` is set by the tests). `tests/
 ## Layout
 
 - `src/tenon_ui/state.py`: reads the CLI and state files into a `View`, plus pure parsers and argument builders for capabilities, layers, questions and the engine version (no Qt). Thresholds (stale, stalled) come from `status --json`.
-- `src/tenon_ui/pages.py`: `CliRunner` and the capabilities, layers and questions pages; each takes a runner, so another window can embed them.
+- `src/tenon_ui/process.py`: the only place child processes start. `CliRunner(program).run` is a short call with a timeout and optional stdin; `.stream` is a long, cancellable one in its own session (cancel signals the process group), delivering output lines and optionally tailing an events file (complete lines only, ends at a `done`/`error` event or at exit).
+- `src/tenon_ui/pages.py`: the capabilities, layers and questions pages; each takes a runner, so another window can embed them.
 - `src/tenon_ui/app.py`: tray icon, file watcher, menu, notifications, log, settings and clean-up windows, password flow.
 
 ## Limits

@@ -1,17 +1,20 @@
 import os
-import time
-
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtWidgets import QApplication
 
 from tenon_ui import app as tray_app
+from tenon_ui import process
+from tenon_ui.process import NOT_INSTALLED, NOT_INSTALLED_CODE, StreamEnd
 from tenon_ui.state import Health
 
+RUNTIME_MISSING = "tenon: the engine runtime is missing (/x). Run bootstrap.sh"
 
-def test_tray_builds_and_menu_renders():
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+
+def ended(code, err=""):
+    return StreamEnd(code, err, None, False)
+
+
+def test_tray_builds_and_menu_renders(tray):
     tray.apply_report({"last_run": {"mode": "apply", "result": "ok"}})
     assert tray.view is not None
     tray.on_menu_about_to_show()
@@ -47,9 +50,7 @@ def test_quit_is_plain_when_agent_not_loaded_or_not_macos(monkeypatch):
     assert quit_calls == [1, 1] and not popen
 
 
-def test_start_apply_asks_for_a_password_only_on_linux_without_passwordless_sudo(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_start_apply_asks_for_a_password_only_on_linux_without_passwordless_sudo(tray, monkeypatch):
     detached, asked = [], []
     monkeypatch.setattr(tray, "start_run", lambda args: detached.append(args))
     monkeypatch.setattr(tray, "run_with_password", lambda args: asked.append(args))
@@ -65,9 +66,7 @@ def test_start_apply_asks_for_a_password_only_on_linux_without_passwordless_sudo
     assert len(detached) == 2
 
 
-def test_upgrade_needs_confirmation_then_password(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_upgrade_needs_confirmation_then_password(tray, monkeypatch):
     asked = []
     monkeypatch.setattr(tray, "run_with_password", lambda args: asked.append(args))
     monkeypatch.setattr(tray_app, "sudo_is_passwordless", lambda: False)
@@ -80,37 +79,59 @@ def test_upgrade_needs_confirmation_then_password(monkeypatch):
     assert asked == [["upgrade", "--yes"]]
 
 
-class Process:
-    def __init__(self, err=""):
-        self.err = err.encode()
+def test_a_run_is_a_cancellable_stream_and_its_failure_is_shown(tray, cli, monkeypatch):
+    shown = []
+    monkeypatch.setattr(tray_app.QMessageBox, "critical", staticmethod(lambda *a: shown.append(a[2])))
+    tray.start_run(["apply"])
+    (stream,) = cli.streams
+    assert stream.args == ["apply"] and stream.stdin is None and tray.active is stream
+    tray.cancel_active()
+    assert stream.cancelled
+    stream.finish(1, "a\nboom")
+    assert shown == ["a\nboom"]
 
-    def readAllStandardError(self):
-        return self.err
+
+def test_a_run_that_cannot_start_says_tenon_is_not_installed(tray, cli, monkeypatch):
+    shown = []
+    monkeypatch.setattr(tray_app.QMessageBox, "critical", staticmethod(lambda *a: shown.append(a[2])))
+    tray.start_run(["apply"])
+    cli.streams[-1].finish(NOT_INSTALLED_CODE, NOT_INSTALLED)
+    monkeypatch.setattr(tray_app, "ask_password", lambda: "pw")
+    tray.run_with_password(["apply"])
+    cli.streams[-1].finish(NOT_INSTALLED_CODE, NOT_INSTALLED)
+    assert shown == [NOT_INSTALLED, NOT_INSTALLED]
 
 
-def test_wrong_password_offers_retry_once_per_user_choice(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_the_password_goes_to_stdin_only(tray, cli, monkeypatch):
+    monkeypatch.setattr(tray_app, "ask_password", lambda: "pw")
+    tray.run_with_password(["upgrade", "--yes"])
+    stream = cli.streams[-1]
+    assert stream.args == ["upgrade", "--yes", "--password-stdin"] and stream.stdin == b"pw\n"
+    assert "pw" not in " ".join(stream.args)
+    monkeypatch.setattr(tray_app, "ask_password", lambda: None)
+    tray.run_with_password(["apply"])
+    assert len(cli.streams) == 1
+
+
+def test_wrong_password_offers_retry_once_per_user_choice(tray, monkeypatch):
     asked = []
     monkeypatch.setattr(tray, "run_with_password", lambda args: asked.append(args))
     retry, cancel = tray_app.QMessageBox.StandardButton.Retry, tray_app.QMessageBox.StandardButton.Cancel
     monkeypatch.setattr(tray_app.QMessageBox, "exec", lambda self: retry)
-    tray.on_privileged_finished(["upgrade", "--yes"], 0, Process())
+    tray.on_privileged_finished(["upgrade", "--yes"], ended(0))
     assert not asked
-    tray.on_privileged_finished(["upgrade", "--yes"], 65, Process())
+    tray.on_privileged_finished(["upgrade", "--yes"], ended(65))
     assert asked == [["upgrade", "--yes"]]
     monkeypatch.setattr(tray_app.QMessageBox, "exec", lambda self: cancel)
-    tray.on_privileged_finished(["upgrade", "--yes"], 65, Process())
+    tray.on_privileged_finished(["upgrade", "--yes"], ended(65))
     assert len(asked) == 1
 
 
-def test_privileged_failure_shows_stderr_tail(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_privileged_failure_shows_stderr_tail(tray, monkeypatch):
     shown = []
     monkeypatch.setattr(tray_app.QMessageBox, "critical", staticmethod(lambda *a: shown.append(a[2])))
-    tray.on_privileged_finished(["apply"], 1, Process("a\nboom\n"))
-    tray.on_privileged_finished(["apply"], 2, Process(""))
+    tray.on_privileged_finished(["apply"], ended(1, "a\nboom"))
+    tray.on_privileged_finished(["apply"], ended(2))
     assert "boom" in shown[0] and shown[1] == "tenon exited with 2"
 
 
@@ -127,25 +148,13 @@ def test_settings_window_builds_and_loads_every_page_through_the_runner(cli):
     assert sorted(args[0] for args, _ in cli.calls) == ["capabilities", "questions"]
 
 
-def test_menu_shows_schedule_and_settings(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_menu_shows_schedule_and_settings(tray, monkeypatch, tmp_path):
     monkeypatch.setattr(tray, "refresh", lambda: None)
-    tray.view = tray_app.load_view({"schedule": {"upgrade": "11:00", "check": "12:00"}})
+    tray.view = tray_app.load_view({"schedule": {"upgrade": "11:00", "check": "12:00"}}, tmp_path)
     tray.on_menu_about_to_show()
     texts = [a.text() for a in tray.menu.actions()]
     assert "Next: upgrade 11:00 \u00b7 check 12:00" in texts and "Open Settings\u2026" in texts
     assert "Capabilities\u2026" not in texts and "Apply now" in texts
-
-
-def test_fallback_timer_re_adds_watches(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
-    calls = []
-    monkeypatch.setattr(tray, "watch_state", lambda: calls.append("watch"))
-    monkeypatch.setattr(tray, "refresh", lambda: calls.append("refresh"))
-    tray.on_fallback()
-    assert calls == ["watch", "refresh"]
 
 
 def test_install_signature_changes_when_a_source_file_is_rewritten(tmp_path, monkeypatch):
@@ -161,11 +170,10 @@ def report_finished(finished):
     return {"last_run": {"finished": finished, "mode": "check", "result": "ok"}}
 
 
-def test_each_completed_run_checks_the_install(tmp_path, monkeypatch):
-    QApplication.instance() or QApplication([])
+def test_each_completed_run_checks_the_install(tray, tmp_path, monkeypatch):
     monkeypatch.setattr(tray_app, "PACKAGE_DIR", tmp_path)
     (tmp_path / "app.py").write_text("a")
-    tray = tray_app.TrayApp(QApplication.instance())
+    tray.installed = tray_app.install_signature()
     tray.seen_report, tray.last_finished = False, None
     restarts = []
     monkeypatch.setattr(tray_app, "restart", lambda: restarts.append(1))
@@ -200,8 +208,7 @@ def test_restart_re_execs_the_interpreter_with_the_same_argv(monkeypatch):
     assert calls == [(tray_app.sys.executable, [tray_app.sys.executable, "tenon-ui"])]
 
 
-def test_icons_render_for_every_health():
-    QApplication.instance() or QApplication([])
+def test_icons_render_for_every_health(qt):
     for health in Health:
         spec = tray_app.icon_spec(health, True, False)
         assert not tray_app.make_icon(health, 42, spec, 2.0).isNull()
@@ -217,8 +224,7 @@ def test_icon_spec_is_template_on_macos_and_follows_the_scheme_on_linux():
     assert tray_app.icon_spec(Health.OK, False, False).color == "#232629"
 
 
-def test_log_window_streams_appends_and_switches_to_a_new_run(tmp_path, monkeypatch):
-    qt = QApplication.instance() or QApplication([])
+def test_log_window_streams_appends_and_switches_to_a_new_run(qt, tmp_path, monkeypatch):
     monkeypatch.setattr(tray_app, "LOG_DIR", tmp_path)
     (tmp_path / "20260101-000000-apply.log").write_text("one\n")
     window = tray_app.LogWindow()
@@ -238,9 +244,7 @@ def running_report(**fields):
     return {"schema": 1, "current_run": {"mode": "apply", "phase": "running", "total": 10, "n": 2, **fields}}
 
 
-def test_poll_timer_runs_only_while_a_run_is_in_progress(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_poll_timer_runs_only_while_a_run_is_in_progress(tray, monkeypatch):
     monkeypatch.setattr(tray, "refresh", lambda: None)
     tray.apply_report(running_report())
     assert tray.poll.isActive() and tray.health is Health.RUNNING
@@ -250,9 +254,7 @@ def test_poll_timer_runs_only_while_a_run_is_in_progress(monkeypatch):
     assert not tray.poll.isActive()
 
 
-def test_run_finished_notifies_from_running_or_stalled(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_run_finished_notifies_from_running_or_stalled(tray, monkeypatch):
     monkeypatch.setattr(tray, "refresh", lambda: None)
     messages = []
     monkeypatch.setattr(tray.tray, "showMessage", lambda *a: messages.append(a))
@@ -262,9 +264,7 @@ def test_run_finished_notifies_from_running_or_stalled(monkeypatch):
     assert len(messages) == 2
 
 
-def test_poll_tick_spins_indeterminate_and_asks_status_every_few_ticks(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_poll_tick_spins_indeterminate_and_asks_status_every_few_ticks(tray, monkeypatch):
     calls = []
     monkeypatch.setattr(tray, "refresh", lambda: calls.append(1))
     tray.apply_report(running_report(phase="launching"))
@@ -274,80 +274,64 @@ def test_poll_tick_spins_indeterminate_and_asks_status_every_few_ticks(monkeypat
     tray.apply_report({"current_run": None})
 
 
-def test_exit_75_says_a_run_is_in_progress_and_other_codes_show_stderr(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_exit_75_says_tenon_is_busy_and_other_codes_show_stderr(tray, monkeypatch):
     monkeypatch.setattr(tray, "refresh", lambda: None)
     shown = []
     monkeypatch.setattr(tray_app.QMessageBox, "information", staticmethod(lambda *a: shown.append(a[2])))
     monkeypatch.setattr(tray_app.QMessageBox, "critical", staticmethod(lambda *a: shown.append(a[2])))
-
-    class Process:
-        def readAllStandardError(self):
-            return b"a\nb\nboom"
-
-    tray.on_run_finished(0, Process())
-    tray.on_run_finished(75, Process())
-    tray.on_run_finished(1, Process())
+    tray.on_run_finished(ended(0))
+    tray.on_run_finished(ended(75, "pid 7 holds the lock"))
+    tray.on_run_finished(ended(1, "a\nb\nboom"))
     assert shown == ["tenon is busy, try again", "a\nb\nboom"]
 
 
-def test_quit_asks_only_while_our_run_is_active(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_quit_asks_only_while_our_run_is_active(tray, cli, monkeypatch):
     quits, answers = [], []
     monkeypatch.setattr(tray_app, "quit_app", lambda: quits.append(1))
     monkeypatch.setattr(tray_app.QMessageBox, "question", staticmethod(lambda *a: answers.pop(0)))
-
-    class Runner:
-        def state(self):
-            return tray_app.QProcess.ProcessState.Running
-
     tray.request_quit()
     assert quits == [1]
-    tray.runner = Runner()
+    tray.start_run(["apply"])
     answers[:] = [tray_app.QMessageBox.StandardButton.No, tray_app.QMessageBox.StandardButton.Yes]
     tray.request_quit()
     assert quits == [1]
     tray.request_quit()
     assert quits == [1, 1]
+    cli.streams[-1].finish(0)
+    tray.request_quit()
+    assert quits == [1, 1, 1]
 
 
-class FakeStatus:
-    def __init__(self, out="", err=""):
-        self.out, self.err = out.encode(), err.encode()
+def test_startup_asks_status_once_and_refresh_waits_for_the_answer(tray, cli):
+    assert [args for args, _ in cli.calls] == [["status", "--json"]]
+    assert cli.timeouts == [process.READ_TIMEOUT_MS]
+    tray.refresh()
+    assert len(cli.calls) == 1
+    cli.finish(0, 0, '{"schema": 1, "current_run": null, "last_run": null}')
+    tray.refresh()
+    assert len(cli.calls) == 2
 
-    def readAllStandardOutput(self):
-        return self.out
 
-    def readAllStandardError(self):
-        return self.err
-
-
-def test_failed_status_shows_the_clis_last_stderr_line_and_busy_does_not(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
-    normal = tray_app.QProcess.ExitStatus.NormalExit
-    tray.status = FakeStatus(err="noise\ntenon: the engine runtime is missing (/x). Run bootstrap.sh\n")
-    tray.on_status_finished(1, normal)
-    assert tray.view.headline == "tenon: the engine runtime is missing (/x). Run bootstrap.sh"
-    assert tray.tray.toolTip() == f"tenon: {tray.view.headline}"
-    tray.status = FakeStatus(err="pid 7 holds the lock")
-    tray.on_status_finished(75, normal)
+def test_failed_status_shows_the_clis_last_stderr_line_and_busy_does_not(tray, cli):
+    cli.finish(0, 1, err=f"noise\n{RUNTIME_MISSING}\n")
+    assert tray.view.headline == RUNTIME_MISSING
+    assert tray.tray.toolTip() == f"tenon: {RUNTIME_MISSING}"
+    tray.refresh()
+    cli.finish(1, 75, err="pid 7 holds the lock")
     assert tray.view.headline == "No run recorded yet"
 
 
-def test_status_warnings_reach_the_tray_headline():
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
-    tray.status = FakeStatus('{"schema": 1, "current_run": null, "last_run": null, '
-                             '"warnings": ["last-run.json is unreadable"]}')
-    tray.on_status_finished(0, tray_app.QProcess.ExitStatus.NormalExit)
+def test_a_missing_cli_shows_in_the_headline(tray, cli):
+    cli.finish(0, NOT_INSTALLED_CODE, err=NOT_INSTALLED)
+    assert tray.view.headline == NOT_INSTALLED
+
+
+def test_status_warnings_reach_the_tray_headline(tray, cli):
+    cli.finish(0, 0, '{"schema": 1, "current_run": null, "last_run": null, "warnings": ["last-run.json is unreadable"]}')
     assert tray.view.headline == "last-run.json is unreadable" and tray.report is not None
 
 
-def test_log_window_follows_the_current_run_log(tmp_path, monkeypatch):
-    QApplication.instance() or QApplication([])
+def test_log_window_follows_the_current_run_log(qt, tmp_path, monkeypatch):
     monkeypatch.setattr(tray_app, "LOG_DIR", tmp_path)
     (tmp_path / "20260102-000000-check.log").write_text("newest\n")
     running = tmp_path / "20260101-000000-apply.log"
@@ -356,4 +340,3 @@ def test_log_window_follows_the_current_run_log(tmp_path, monkeypatch):
     window.current = running
     window.refresh()
     assert window.toPlainText() == "mine\n"
-

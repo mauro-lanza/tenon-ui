@@ -22,3 +22,4 @@ packages = ["src/tenon_ui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["allow_real_processes: the test runs real programs (the contract tests, against a scratch HOME)"]

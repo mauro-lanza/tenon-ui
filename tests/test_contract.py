@@ -16,6 +16,8 @@ import pytest
 
 from tenon_ui import state
 
+pytestmark = pytest.mark.allow_real_processes
+
 ENGINE = Path(os.environ.get("TENON_ENGINE", Path(__file__).resolve().parents[2] / "tenon"))
 RUNTIME_BIN = Path(os.environ.get("TENON_RUNTIME_BIN", Path.home() / ".local/share/tenon/runtime/bin"))
 GIT_IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}

@@ -5,80 +5,18 @@ Every write goes through the tenon CLI; the pages parse its `--json` output and 
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
-from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from tenon_ui.process import READ_TIMEOUT_MS, WRITE_TIMEOUT_MS, CliResult, CliRunner
 from tenon_ui.state import (EXIT_BUSY, UPDATE_MESSAGE, Capability, Layer, Question, add_layer_args, answer_args,
                             failure_message, listed_capabilities, parse_capabilities, parse_layers, parse_questions,
                             pin_args, remove_layer_args, schema_too_new, selection_commands)
 
-NOT_INSTALLED = "tenon is not installed"
-NOT_INSTALLED_CODE = -1
-TIMEOUT = "tenon did not respond"
-TIMEOUT_CODE = -2
-CLI_TIMEOUT_MS = 120_000
 
-
-@dataclass(frozen=True)
-class CliResult:
-    code: int
-    out: str
-    err: str
-
-
-class CliRunner(QObject):
-    """Runs `tenon` arguments off the UI thread; `on_done` gets the CliResult on the UI thread, once."""
-
-    def __init__(self, cli: Path) -> None:
-        super().__init__()
-        self.cli = cli
-
-    def run(self, args: list[str], on_done: Callable[[CliResult], None], owner: QWidget) -> None:
-        """A call past CLI_TIMEOUT_MS is killed and reported as TIMEOUT. When `owner` is destroyed the process is
-        killed and `on_done` never runs, so callbacks cannot touch deleted widgets."""
-        process = QProcess(self)
-        timer = QTimer(process, singleShot=True, interval=CLI_TIMEOUT_MS)
-        settled = False
-
-        def settle(result: CliResult | None) -> None:
-            nonlocal settled
-            if settled:
-                return
-            settled = True
-            timer.stop()
-            if result is None:
-                process.kill()
-            else:
-                on_done(result)
-
-        def finished(code: int, _status: QProcess.ExitStatus) -> None:
-            out = bytes(process.readAllStandardOutput()).decode(errors="replace")
-            err = bytes(process.readAllStandardError()).decode(errors="replace")
-            process.deleteLater()
-            settle(CliResult(code, out, err))
-
-        def errored(error: QProcess.ProcessError) -> None:
-            if error is QProcess.ProcessError.FailedToStart:
-                process.deleteLater()
-                settle(CliResult(NOT_INSTALLED_CODE, "", NOT_INSTALLED))
-
-        def timed_out() -> None:
-            process.kill()
-            settle(CliResult(TIMEOUT_CODE, "", TIMEOUT))
-
-        process.finished.connect(finished)
-        process.errorOccurred.connect(errored)
-        timer.timeout.connect(timed_out)
-        owner.destroyed.connect(lambda: settle(None))
-        timer.start()
-        process.start(str(self.cli), args)
-
-
-def show_failure(parent: QWidget, result: CliResult) -> None:
+def show_failure(parent: QWidget | None, result: CliResult) -> None:
     """Busy (75) is a retry hint; every other failure shows the CLI's own text."""
     show = QMessageBox.information if result.code == EXIT_BUSY else QMessageBox.critical
     show(parent, "tenon", failure_message(result.code, result.err))
@@ -127,7 +65,7 @@ class CapabilitiesPage(QWidget):
         layout.addLayout(bottom)
 
     def load(self) -> None:
-        self.runner.run(["capabilities", "--json"], self.on_loaded, self)
+        self.runner.run(["capabilities", "--json"], self.on_loaded, self, READ_TIMEOUT_MS)
 
     def on_loaded(self, result: CliResult) -> None:
         caps = parse_capabilities(result.out) if result.code == 0 else None
@@ -187,7 +125,7 @@ class CapabilitiesPage(QWidget):
             if answer == QMessageBox.StandardButton.Yes:
                 self.apply_now()
             return
-        self.runner.run(self.queue.pop(0), self.on_command_finished, self)
+        self.runner.run(self.queue.pop(0), self.on_command_finished, self, WRITE_TIMEOUT_MS)
 
     def on_command_finished(self, result: CliResult) -> None:
         if result.code != 0:
@@ -255,7 +193,7 @@ class LayersPage(QWidget):
             button.setEnabled(not busy)
 
     def load(self) -> None:
-        self.runner.run(["layers", "list", "--json"], self.on_loaded, self)
+        self.runner.run(["layers", "list", "--json"], self.on_loaded, self, READ_TIMEOUT_MS)
 
     def on_loaded(self, result: CliResult) -> None:
         layers = parse_layers(result.out) if result.code == 0 else None
@@ -281,7 +219,7 @@ class LayersPage(QWidget):
 
     def write(self, args: list[str]) -> None:
         self.set_busy(True)
-        self.runner.run(args, self.on_written, self)
+        self.runner.run(args, self.on_written, self, WRITE_TIMEOUT_MS)
 
     def on_written(self, result: CliResult) -> None:
         self.set_busy(False)
@@ -339,7 +277,7 @@ class QuestionsPage(QWidget):
         layout.addLayout(row)
 
     def load(self) -> None:
-        self.runner.run(["questions", "--json"], self.on_loaded, self)
+        self.runner.run(["questions", "--json"], self.on_loaded, self, READ_TIMEOUT_MS)
 
     def on_loaded(self, result: CliResult) -> None:
         questions = parse_questions(result.out) if result.code == 0 else None
@@ -377,7 +315,7 @@ class QuestionsPage(QWidget):
             value, ok = QInputDialog.getText(self, "tenon", prompt, text=current)
         if ok:
             self.edit_button.setEnabled(False)
-            self.runner.run(answer_args(question.id, value), self.on_answered, self)
+            self.runner.run(answer_args(question.id, value), self.on_answered, self, WRITE_TIMEOUT_MS)
 
     def on_answered(self, result: CliResult) -> None:
         self.edit_button.setEnabled(True)

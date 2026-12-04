@@ -2,25 +2,24 @@
 
 import ctypes
 import ctypes.util
-import json
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QPointF, QProcess, QRectF, Qt, QTimer, QUrl
+from PySide6.QtCore import QFileSystemWatcher, QPointF, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon,
                            QPainter, QPainterPath, QPen, QPixmap, QTextCursor)
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from tenon_ui.pages import CapabilitiesPage, CliResult, CliRunner, LayersPage, QuestionsPage, show_failure
-from tenon_ui.state import (BUSY_MESSAGE, CLI, LOG_DIR, STATE_DIR, UPDATE_MESSAGE, Health, Orphan, View, forget_args,
-                            latest_log, load_view, needs_force, needs_password, next_log_chunk, orphan_count,
-                            parse_orphans, parse_report, parse_results, parse_version, password_outcome, remove_args,
-                            schema_too_new, failure_message, status_problem)
+from tenon_ui.pages import CapabilitiesPage, LayersPage, QuestionsPage, read_failure, show_failure
+from tenon_ui.process import READ_TIMEOUT_MS, WRITE_TIMEOUT_MS, CliResult, CliRunner, Stream, StreamEnd
+from tenon_ui.state import (CLI, LOG_DIR, STATE_DIR, Health, Orphan, View, forget_args, latest_log, load_view,
+                            needs_force, needs_password, next_log_chunk, orphan_count, parse_orphans, parse_report,
+                            parse_results, parse_version, password_outcome, remove_args, status_problem)
 
 AGENT_LABEL = "com.tenon.ui"
 LOG_MAX_LINES = 20_000
@@ -31,7 +30,6 @@ POLL_MS = 1_000
 STATUS_EVERY_TICKS = 3
 SPIN_DEGREES = 30
 PACKAGE_DIR = Path(__file__).parent
-STATUS_TIMEOUT_MS = 10_000
 UPGRADE_WARNING = ("Upgrade packages with Homebrew. Casks may quit and replace running apps, "
                    "and some steps need your admin password.")
 ICON_SIZE = 22
@@ -167,6 +165,10 @@ def open_file(path: Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
+def discard(_line: str) -> None:
+    """Run output reaches the user through the log file, not the stream."""
+
+
 def sudo_is_passwordless() -> bool:
     return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
 
@@ -211,7 +213,7 @@ class SettingsWindow(QWidget):
     def present(self) -> None:
         for page in self.pages:
             page.load()
-        self.runner.run(["version", "--json"], self.on_version, self)
+        self.runner.run(["version", "--json"], self.on_version, self, READ_TIMEOUT_MS)
         activate_window(self)
 
     def on_version(self, result: CliResult) -> None:
@@ -224,12 +226,12 @@ class OrphansWindow(QWidget):
 
     COLUMNS = ["", "Kind", "Item", "Layer / capability", "Reason"]
 
-    def __init__(self) -> None:
+    def __init__(self, runner: CliRunner) -> None:
         super().__init__()
+        self.runner = runner
         self.setWindowTitle("tenon clean up")
         self.resize(900, 480)
         self.orphans: list[Orphan] = []
-        self.process: QProcess | None = None
         self.table = QTableWidget(columnCount=len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().hide()
@@ -241,52 +243,36 @@ class OrphansWindow(QWidget):
         self.forget_button.clicked.connect(self.forget)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.load)
+        self.buttons = (self.refresh_button, self.forget_button, self.remove_button)
         note = QLabel("Remove moves files to ~/.local/share/tenon/backups/trash/ and uninstalls packages. "
                       "Forget only stops listing them.")
-        buttons = QHBoxLayout()
-        buttons.addWidget(note, 1)
-        for button in (self.refresh_button, self.forget_button, self.remove_button):
-            buttons.addWidget(button)
+        row = QHBoxLayout()
+        row.addWidget(note, 1)
+        for button in self.buttons:
+            row.addWidget(button)
         layout = QVBoxLayout(self)
         layout.addWidget(self.table)
         layout.addWidget(self.status)
-        layout.addLayout(buttons)
+        layout.addLayout(row)
 
     def present(self) -> None:
         self.load()
         activate_window(self)
 
-    def run(self, args: list[str], on_done, password: str | None = None) -> None:
-        for button in (self.remove_button, self.forget_button, self.refresh_button):
-            button.setEnabled(False)
-        process = self.process = QProcess(self)
-        process.finished.connect(lambda code, _: on_done(code, bytes(process.readAllStandardOutput()).decode(errors="replace"),
-                                                        bytes(process.readAllStandardError()).decode(errors="replace")))
-        process.errorOccurred.connect(lambda error: error is QProcess.ProcessError.FailedToStart
-                                      and self.status.setText("tenon is not installed"))
-        process.start(str(CLI), args)
-        if password is not None:
-            process.write(password.encode() + b"\n")
-            process.closeWriteChannel()
-
-    def enable_buttons(self) -> None:
-        for button in (self.remove_button, self.forget_button, self.refresh_button):
-            button.setEnabled(True)
+    def set_busy(self, busy: bool) -> None:
+        for button in self.buttons:
+            button.setEnabled(not busy)
 
     def load(self) -> None:
-        self.run(["orphans", "--json"], self.on_loaded)
+        self.set_busy(True)
+        self.runner.run(["orphans", "--json"], self.on_loaded, self, READ_TIMEOUT_MS)
 
-    def on_loaded(self, code: int, out: str, _err: str) -> None:
-        self.enable_buttons()
-        try:
-            too_new = schema_too_new(json.loads(out))
-        except json.JSONDecodeError:
-            too_new = False
-        orphans = parse_orphans(out) if code == 0 else None
-        if too_new:
-            self.status.setText(UPDATE_MESSAGE)
-        elif orphans is None:
-            self.status.setText("Could not read orphans")
+    def on_loaded(self, result: CliResult) -> None:
+        self.set_busy(False)
+        orphans = parse_orphans(result.out) if result.code == 0 else None
+        problem = read_failure(result, orphans)
+        if problem:
+            self.status.setText(problem)
         else:
             self.show_orphans(orphans)
 
@@ -325,32 +311,37 @@ class OrphansWindow(QWidget):
             password = ask_password()
             if password is None:
                 return
-        self.run(remove_args(chosen, password is not None),
-                 lambda code, out, err: self.on_removed(chosen, code, out, err), password)
+        lines: list[str] = []
+        self.set_busy(True)
+        self.runner.stream(
+            remove_args(chosen, password is not None), self, lines.append,
+            lambda end: self.on_removed(chosen, CliResult(end.code, "\n".join(lines), end.err)),
+            stdin=None if password is None else password.encode() + b"\n")
 
     def forget(self) -> None:
         chosen = self.chosen()
         if chosen:
-            self.run(forget_args(chosen), lambda code, out, err: self.on_done(code, out, err))
+            self.set_busy(True)
+            self.runner.run(forget_args(chosen), self.on_done, self, WRITE_TIMEOUT_MS)
 
-    def on_removed(self, chosen: list[Orphan], code: int, out: str, err: str) -> None:
-        if password_outcome(code) == "retry":
-            self.enable_buttons()
+    def on_removed(self, chosen: list[Orphan], result: CliResult) -> None:
+        if password_outcome(result.code) == "retry":
+            self.set_busy(False)
             box = QMessageBox(QMessageBox.Icon.Warning, "tenon", "Incorrect password. Nothing was removed.",
                               QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel, self)
             if box.exec() == QMessageBox.StandardButton.Retry:
                 self.start_remove(chosen)
             return
-        self.on_done(code, out, err)
+        self.on_done(result)
 
-    def on_done(self, code: int, out: str, err: str) -> None:
-        self.enable_buttons()
-        if password_outcome(code) == "busy":
-            QMessageBox.information(self, "tenon", BUSY_MESSAGE)
+    def on_done(self, result: CliResult) -> None:
+        self.set_busy(False)
+        if password_outcome(result.code) == "busy":
+            show_failure(self, result)
             return
-        results = parse_results(out)
+        results = parse_results(result.out)
         if results is None:
-            QMessageBox.critical(self, "tenon", failure_message(code, err))
+            show_failure(self, result)
         else:
             labels = {o.id: o.label for o in self.orphans}
             lines = [f"{'OK' if ok else 'Failed'}: {labels.get(id_, id_)}{'' if ok or not message else f': {message}'}"
@@ -386,7 +377,7 @@ def quit_app() -> None:
 
 
 class TrayApp:
-    def __init__(self, app: QApplication) -> None:
+    def __init__(self, app: QApplication, cli: CliRunner) -> None:
         self.view: View | None = None
         self.health, self.percent = Health.UNKNOWN, None
         self.indeterminate = False
@@ -394,20 +385,15 @@ class TrayApp:
         self.log_window: LogWindow | None = None
         self.settings_window: SettingsWindow | None = None
         self.orphans_window: OrphansWindow | None = None
-        self.cli = CliRunner(CLI)
-        self.runner: QProcess | None = None
+        self.cli = cli
+        self.active: Stream | None = None
+        self.refreshing = False
         self.tray = QSystemTrayIcon()
         self.update_icon()
         QGuiApplication.styleHints().colorSchemeChanged.connect(self.update_icon)
         self.menu = QMenu()
         self.menu.aboutToShow.connect(self.on_menu_about_to_show)
         self.tray.setContextMenu(self.menu)
-
-        self.status = QProcess()
-        self.status.finished.connect(self.on_status_finished)
-        self.status.errorOccurred.connect(self.on_status_error)
-        self.status_timeout = QTimer(singleShot=True, interval=STATUS_TIMEOUT_MS)
-        self.status_timeout.timeout.connect(self.status.kill)
 
         self.debounce = QTimer(singleShot=True, interval=DEBOUNCE_MS)
         self.debounce.timeout.connect(self.refresh)
@@ -430,7 +416,7 @@ class TrayApp:
         self.fallback.start()
         self.tray.show()
         app.aboutToQuit.connect(self.tray.hide)
-        app.aboutToQuit.connect(self.status.kill)
+        app.aboutToQuit.connect(self.cancel_active)
 
     def watch_state(self) -> None:
         # Files replaced atomically drop their watch, so re-add on every change.
@@ -462,7 +448,7 @@ class TrayApp:
         self.ticks += 1
         if self.view is not None and self.view.indeterminate and self.view.health is Health.RUNNING:
             self.spin = (self.spin + SPIN_DEGREES) % 360
-        self.show_view(load_view(self.report))
+        self.show_view(load_view(self.report, STATE_DIR))
         if self.log_window is not None and self.log_window.isVisible():
             self.log_window.refresh()
         if self.ticks % STATUS_EVERY_TICKS == 0:
@@ -483,7 +469,7 @@ class TrayApp:
 
     def show_orphans(self) -> None:
         if self.orphans_window is None:
-            self.orphans_window = OrphansWindow()
+            self.orphans_window = OrphansWindow(self.cli)
         self.orphans_window.present()
 
     def start_apply(self) -> None:
@@ -503,22 +489,20 @@ class TrayApp:
             self.run_with_password(["upgrade", "--yes"])
 
     def start_run(self, args: list[str]) -> None:
-        """Runs the CLI as our child so its exit code surfaces; Quit asks first because the child dies with us."""
-        process = self.runner = QProcess()
-        process.setStandardOutputFile(QProcess.nullDevice())
-        process.finished.connect(lambda code, _: self.on_run_finished(code, process))
-        process.errorOccurred.connect(lambda error: error is QProcess.ProcessError.FailedToStart
-                                      and QMessageBox.critical(None, "tenon", "tenon is not installed"))
-        process.start(str(CLI), args)
+        """Runs the CLI as our child so its exit code surfaces; Quit asks first and then cancels it."""
+        self.active = self.cli.stream(args, self.tray, discard, self.on_run_finished)
 
-    def on_run_finished(self, code: int, process: QProcess) -> None:
+    def on_run_finished(self, end: StreamEnd) -> None:
         self.refresh()
-        if code == 0:
-            return
-        show_failure(None, CliResult(code, "", bytes(process.readAllStandardError()).decode(errors="replace")))
+        if end.code != 0:
+            show_failure(None, CliResult(end.code, "", end.err))
+
+    def cancel_active(self) -> None:
+        if self.active is not None:
+            self.active.cancel()
 
     def request_quit(self) -> None:
-        if self.runner is not None and self.runner.state() != QProcess.ProcessState.NotRunning:
+        if self.active is not None and self.active.running:
             answer = QMessageBox.question(None, "tenon", "A run is in progress, quit anyway?")
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -529,23 +513,18 @@ class TrayApp:
         password = ask_password()
         if password is None:
             return
-        process = self.runner = QProcess()
-        process.setStandardOutputFile(QProcess.nullDevice())
-        process.finished.connect(lambda code, _: self.on_privileged_finished(args, code, process))
-        process.start(str(CLI), [*args, "--password-stdin"])
-        process.write(password.encode() + b"\n")
-        process.closeWriteChannel()
-        password = ""
+        self.active = self.cli.stream([*args, "--password-stdin"], self.tray, discard,
+                                      lambda end: self.on_privileged_finished(args, end),
+                                      stdin=password.encode() + b"\n")
 
-    def on_privileged_finished(self, args: list[str], code: int, process: QProcess) -> None:
-        outcome = password_outcome(code)
-        if outcome == "retry":
+    def on_privileged_finished(self, args: list[str], end: StreamEnd) -> None:
+        if password_outcome(end.code) == "retry":
             box = QMessageBox(QMessageBox.Icon.Warning, "tenon", "Incorrect password. Nothing was run.",
                               QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel)
             if box.exec() == QMessageBox.StandardButton.Retry:
                 self.run_with_password(args)
-        elif code != 0:
-            show_failure(None, CliResult(code, "", bytes(process.readAllStandardError()).decode(errors="replace")))
+        elif end.code != 0:
+            show_failure(None, CliResult(end.code, "", end.err))
 
     def show_log(self) -> None:
         if self.log_window is None:
@@ -559,27 +538,20 @@ class TrayApp:
         self.debounce.start()
 
     def refresh(self) -> None:
-        if self.status.state() != QProcess.ProcessState.NotRunning:
+        if self.refreshing:
             return
-        self.status_timeout.start()
-        self.status.start(str(CLI), ["status", "--json"])
+        self.refreshing = True
+        self.cli.run(["status", "--json"], self.on_status, self.tray, READ_TIMEOUT_MS)
 
-    def on_status_error(self, error: QProcess.ProcessError) -> None:
-        if error is QProcess.ProcessError.FailedToStart:
-            self.status_timeout.stop()
-            self.apply_report(None)
-
-    def on_status_finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
-        self.status_timeout.stop()
-        ok = code == 0 and exit_status is QProcess.ExitStatus.NormalExit
-        text = bytes(self.status.readAllStandardOutput()).decode(errors="replace")
-        err = bytes(self.status.readAllStandardError()).decode(errors="replace")
-        self.apply_report(parse_report(text) if ok else None, "" if ok else status_problem(code, err))
+    def on_status(self, result: CliResult) -> None:
+        self.refreshing = False
+        ok = result.code == 0
+        self.apply_report(parse_report(result.out) if ok else None, "" if ok else status_problem(result.code, result.err))
 
     def apply_report(self, report: dict | None, problem: str = "") -> None:
         previous = self.view
         self.report = report
-        self.show_view(load_view(report, problem=problem))
+        self.show_view(load_view(report, STATE_DIR, problem))
         view = self.view
         finished = ((report or {}).get("last_run") or {}).get("finished")
         run_completed = report is not None and self.seen_report and finished != self.last_finished
@@ -672,7 +644,7 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     if sys.platform == "darwin":
         hide_dock_icon()
-    tray = TrayApp(app)  # noqa: F841  (kept alive for the event loop)
+    tray = TrayApp(app, CliRunner(CLI))  # noqa: F841  (kept alive for the event loop)
     return app.exec()
 
 

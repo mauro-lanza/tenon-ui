@@ -7,7 +7,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tenon_ui import app as tray_app
-from tenon_ui.state import (forget_args, needs_force, needs_password, orphan_count, parse_orphans, parse_results,
+from tenon_ui.process import TIMEOUT, TIMEOUT_CODE, CliResult
+from tenon_ui.state import (UPDATE_MESSAGE, forget_args, needs_force, needs_password, orphan_count, parse_orphans, parse_results,
                             remove_args)
 
 
@@ -46,43 +47,64 @@ def test_parsing():
     assert orphan_count({"orphans": 3}) == 3 and orphan_count({}) == 0 and orphan_count(None) == 0
 
 
-def test_window_model_and_remove_flow(monkeypatch):
+def test_window_model_and_remove_flow(cli, monkeypatch):
     QApplication.instance() or QApplication([])
-    window = tray_app.OrphansWindow()
-    window.on_loaded(0, FAKE, "")
+    window = tray_app.OrphansWindow(cli)
+    window.on_loaded(CliResult(0, FAKE, ""))
     states = [window.table.item(r, 0).checkState() for r in range(3)]
     assert states == [Qt.CheckState.Checked, Qt.CheckState.Unchecked, Qt.CheckState.Unchecked]
     assert window.table.item(2, 4).text() == "may have been installed before tenon"
 
     window.table.item(1, 0).setCheckState(Qt.CheckState.Checked)
     window.table.item(2, 0).setCheckState(Qt.CheckState.Checked)
-    runs = []
-    monkeypatch.setattr(window, "run", lambda args, done, password=None: runs.append((args, password)))
     monkeypatch.setattr(tray_app, "sudo_is_passwordless", lambda: False)
     monkeypatch.setattr(tray_app, "ask_password", lambda: "pw")
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     window.remove()
-    assert runs == [(["orphans", "remove", "--json", "--force", "--password-stdin", "a", "b", "c"], "pw")]
+    (stream,) = cli.streams
+    assert stream.args == ["orphans", "remove", "--json", "--force", "--password-stdin", "a", "b", "c"]
+    assert stream.stdin == b"pw\n" and not window.remove_button.isEnabled()
 
     shown = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: shown.append(a[2]))
     monkeypatch.setattr(window, "load", lambda: shown.append("reload"))
     out = json.dumps({"results": [{"id": "a", "ok": True, "message": ""}, {"id": "b", "ok": False, "message": "busy"}]})
-    window.on_done(1, out, "")
-    assert shown == ["OK: /p/a\nFailed: /p/b: busy", "reload"]
+    for line in out.splitlines():
+        stream.on_line(line)
+    stream.finish(1)
+    assert shown == ["OK: /p/a\nFailed: /p/b: busy", "reload"] and window.remove_button.isEnabled()
 
     monkeypatch.setattr(QMessageBox, "information", lambda *a: shown.append(a[2]))
-    window.on_done(75, "", "")
-    assert shown[-1] == tray_app.BUSY_MESSAGE
-    window.on_loaded(0, json.dumps({"schema": 2, "orphans": []}), "")
-    assert window.status.text() == tray_app.UPDATE_MESSAGE
+    window.on_done(CliResult(75, "", ""))
+    assert shown[-1] == "tenon is busy, try again"
+    window.on_loaded(CliResult(0, json.dumps({"schema": 2, "orphans": []}), ""))
+    assert window.status.text() == UPDATE_MESSAGE
 
 
-def test_menu_shows_cleanup_only_with_orphans(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_a_hung_listing_times_out_and_gives_the_buttons_back(cli):
+    QApplication.instance() or QApplication([])
+    window = tray_app.OrphansWindow(cli)
+    window.load()
+    assert cli.calls[-1][0] == ["orphans", "--json"] and not window.refresh_button.isEnabled()
+    cli.finish(0, TIMEOUT_CODE, err=TIMEOUT)
+    assert window.status.text() == TIMEOUT and all(b.isEnabled() for b in window.buttons)
+
+
+def test_forget_runs_through_the_runner(cli, monkeypatch):
+    QApplication.instance() or QApplication([])
+    window = tray_app.OrphansWindow(cli)
+    window.on_loaded(CliResult(0, FAKE, ""))
+    monkeypatch.setattr(window, "load", lambda: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    window.forget()
+    assert cli.calls[-1][0] == ["orphans", "forget", "--json", "a"]
+    cli.finish(0, 0, json.dumps({"results": [{"id": "a", "ok": True, "message": ""}]}))
+    assert all(b.isEnabled() for b in window.buttons)
+
+
+def test_menu_shows_cleanup_only_with_orphans(tray, monkeypatch, tmp_path):
     monkeypatch.setattr(tray, "refresh", lambda: None)
-    tray.view = tray_app.load_view(None)
+    tray.view = tray_app.load_view(None, tmp_path)
     tray.report = {"orphans": 2}
     tray.on_menu_about_to_show()
     assert "Clean up\u2026 (2)" in [a.text() for a in tray.menu.actions()]

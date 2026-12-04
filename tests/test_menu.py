@@ -1,18 +1,10 @@
-import os
-
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-from PySide6.QtWidgets import QApplication
-
 from tenon_ui import app as tray_app
 from tenon_ui.state import build_view
 
 UPGRADE = "Upgrade packages\u2026"
 
 
-def test_menu_has_upgrade_recent_runs_and_partial_note(monkeypatch):
-    qt = QApplication.instance() or QApplication([])
-    tray = tray_app.TrayApp(qt)
+def test_menu_has_upgrade_recent_runs_and_partial_note(tray, monkeypatch):
     monkeypatch.setattr(tray, "refresh", lambda: None)
     monkeypatch.setattr(tray_app.sys, "platform", "darwin")
     report = {"last_run": {"mode": "apply", "result": "ok", "partial": True}}

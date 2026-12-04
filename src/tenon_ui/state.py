@@ -473,6 +473,6 @@ def next_log_chunk(log_dir: Path, shown: Path | None, offset: int,
     return log, start + len(complete), complete.decode(errors="replace"), replaced
 
 
-def load_view(report: dict | None, state_dir: Path = STATE_DIR, problem: str = "") -> View:
+def load_view(report: dict | None, state_dir: Path, problem: str = "") -> View:
     return build_view(report, read_jsonl(state_dir / "history.jsonl")[-10:],
                       read_json(state_dir / "managed-paths.json"), problem)
