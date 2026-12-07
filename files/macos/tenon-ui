@@ -1,2 +1,6 @@
 #!/bin/sh
+bundle="${TENON_UI_APPLICATIONS_DIR:-/Applications}/Tenon.app/Contents/MacOS/tenon-ui"
+if [ -x "$bundle" ]; then
+    exec "$bundle" "$@"
+fi
 exec "$HOME/.local/bin/tenon-ui" "$@"

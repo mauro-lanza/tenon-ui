@@ -15,6 +15,12 @@ uv tool install --force .
 tenon-ui
 ```
 
+## Install modes on macOS
+
+The layer owns the single `com.tenon.ui` KeepAlive agent. It runs a shim app at `~/Applications/Tenon.app` that execs `/Applications/Tenon.app/Contents/MacOS/tenon-ui` when that bundle exists (override the directory with `TENON_UI_APPLICATIONS_DIR`), else the uv install `~/.local/bin/tenon-ui`. A release bundle must therefore name its executable `tenon-ui`. The app restarts when `installed_version()` changes: after a completed run for the uv install (a digest of the source files), and on every status refresh for a frozen bundle (its `CFBundleVersion`), so a bundle replaced by MDM is noticed at once. A damaged bundle crash-loops under KeepAlive; that shows in the launchd logs and is cured by removing the bundle.
+
+The shim's bundle id is the layer var `tenonui_bundle_id` (default `io.github.tenon-ui.shim`; the `tenon_` prefix is reserved for the engine). The release bundle uses a different id, `io.github.<owner>.tenon-ui`, so Launch Services never sees two apps with one id.
+
 ## Develop
 
 ```bash

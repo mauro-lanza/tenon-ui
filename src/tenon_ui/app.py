@@ -2,11 +2,14 @@
 
 import ctypes
 import ctypes.util
+import hashlib
 import os
+import plistlib
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from PySide6.QtCore import QFileSystemWatcher, QPointF, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon,
@@ -21,7 +24,7 @@ from tenon_ui.state import (CLI, LOG_DIR, STATE_DIR, Health, Orphan, View, forge
                             needs_force, needs_password, next_log_chunk, orphan_count, parse_orphans, parse_report,
                             parse_results, parse_version, password_outcome, remove_args, status_problem)
 
-AGENT_LABEL = "com.tenon.ui"
+AGENT_LABEL = "com.tenon.ui"  # the label of the layer's agent in vars/Darwin.yml; tests/test_layer.py keeps them equal
 LOG_MAX_LINES = 20_000
 DEBOUNCE_MS = 500
 FALLBACK_MS = 60_000
@@ -351,9 +354,19 @@ class OrphansWindow(QWidget):
         self.load()
 
 
-def install_signature() -> tuple:
-    """Name, mtime and size of every installed source file; a reinstall rewrites them."""
-    return tuple((p.name, s.st_mtime_ns, s.st_size) for p in sorted(PACKAGE_DIR.glob("*.py")) for s in [p.stat()])
+def installed_version() -> str | None:
+    """What a reinstall changes: the running bundle's CFBundleVersion when frozen, else a digest of the source files.
+
+    None while a frozen bundle's Info.plist is unreadable, as when it is being replaced.
+    """
+    if getattr(sys, "frozen", False):
+        plist = Path(sys.executable).parents[1] / "Info.plist"
+        try:
+            return str(plistlib.loads(plist.read_bytes())["CFBundleVersion"])
+        except (OSError, KeyError, ValueError, ExpatError):
+            return None
+    signature = tuple((p.name, s.st_mtime_ns, s.st_size) for p in sorted(PACKAGE_DIR.glob("*.py")) for s in [p.stat()])
+    return hashlib.sha256(repr(signature).encode()).hexdigest()
 
 
 def restart() -> None:
@@ -408,7 +421,7 @@ class TrayApp:
         self.watcher.fileChanged.connect(self.on_state_changed)
         self.watch_state()
 
-        self.installed = install_signature()
+        self.installed = installed_version()
         self.seen_report = False
         self.last_finished: str | None = None
 
@@ -563,7 +576,7 @@ class TrayApp:
             self.tray.showMessage("tenon", view.last_run or view.headline,
                                   QSystemTrayIcon.MessageIcon.Critical if failed
                                   else QSystemTrayIcon.MessageIcon.Information)
-        if run_completed and install_signature() != self.installed:
+        if (run_completed or getattr(sys, "frozen", False)) and installed_version() not in (None, self.installed):
             self.tray.hide()
             restart()
 

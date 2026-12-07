@@ -1,4 +1,5 @@
 import os
+import plistlib
 
 from PySide6.QtWidgets import QApplication
 
@@ -157,13 +158,77 @@ def test_menu_shows_schedule_and_settings(tray, monkeypatch, tmp_path):
     assert "Capabilities\u2026" not in texts and "Apply now" in texts
 
 
-def test_install_signature_changes_when_a_source_file_is_rewritten(tmp_path, monkeypatch):
+def test_installed_version_follows_the_source_files_when_not_frozen(tmp_path, monkeypatch):
     monkeypatch.setattr(tray_app, "PACKAGE_DIR", tmp_path)
     (tmp_path / "app.py").write_text("a")
-    before = tray_app.install_signature()
-    assert tray_app.install_signature() == before
+    before = tray_app.installed_version()
+    assert tray_app.installed_version() == before
     (tmp_path / "app.py").write_text("bb")
-    assert tray_app.install_signature() != before
+    assert tray_app.installed_version() != before
+
+
+def frozen_bundle(tmp_path, monkeypatch, version):
+    contents = tmp_path / "Tenon.app/Contents"
+    (contents / "MacOS").mkdir(parents=True, exist_ok=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": version}))
+    monkeypatch.setattr(tray_app.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(tray_app.sys, "executable", str(contents / "MacOS/tenon-ui"))
+    return contents / "Info.plist"
+
+
+def test_installed_version_is_the_running_bundles_cfbundleversion_when_frozen(tmp_path, monkeypatch):
+    plist = frozen_bundle(tmp_path, monkeypatch, "1.2.3")
+    assert tray_app.installed_version() == "1.2.3"
+    plist.write_bytes(plistlib.dumps({"CFBundleVersion": "1.2.4"}))
+    assert tray_app.installed_version() == "1.2.4"
+    plist.write_bytes(plistlib.dumps({}))
+    assert tray_app.installed_version() is None
+    plist.write_text("<plist")
+    assert tray_app.installed_version() is None
+    plist.unlink()
+    assert tray_app.installed_version() is None
+
+
+def test_a_replaced_bundle_restarts_after_a_run_and_a_half_replaced_one_does_not(tray, tmp_path, monkeypatch):
+    plist = frozen_bundle(tmp_path, monkeypatch, "1")
+    tray.installed = tray_app.installed_version()
+    tray.seen_report, tray.last_finished = True, "t0"
+    restarts = []
+    monkeypatch.setattr(tray_app, "restart", lambda: restarts.append(1))
+    plist.unlink()
+    tray.apply_report(report_finished("t1"))
+    assert not restarts
+    plist.write_bytes(plistlib.dumps({"CFBundleVersion": "2"}))
+    tray.apply_report(report_finished("t2"))
+    assert restarts == [1]
+
+
+def test_a_frozen_app_checks_its_bundle_on_every_refresh_without_a_completed_run(tray, tmp_path, monkeypatch):
+    plist = frozen_bundle(tmp_path, monkeypatch, "1")
+    tray.installed = tray_app.installed_version()
+    tray.seen_report, tray.last_finished = True, "t0"
+    restarts = []
+    monkeypatch.setattr(tray_app, "restart", lambda: restarts.append(1))
+    tray.apply_report(report_finished("t0"))  # same run, same bundle
+    plist.unlink()
+    tray.apply_report(report_finished("t0"))  # unreadable plist
+    tray.apply_report(None)
+    assert not restarts
+    plist.write_bytes(plistlib.dumps({"CFBundleVersion": "2"}))
+    tray.apply_report(report_finished("t0"))  # replaced outside any run
+    assert restarts == [1]
+
+
+def test_a_source_install_changed_outside_a_run_waits_for_one(tray, tmp_path, monkeypatch):
+    monkeypatch.setattr(tray_app, "PACKAGE_DIR", tmp_path)
+    (tmp_path / "app.py").write_text("a")
+    tray.installed = tray_app.installed_version()
+    tray.seen_report, tray.last_finished = True, "t0"
+    restarts = []
+    monkeypatch.setattr(tray_app, "restart", lambda: restarts.append(1))
+    (tmp_path / "app.py").write_text("bb")
+    tray.apply_report(report_finished("t0"))
+    assert not restarts
 
 
 def report_finished(finished):
@@ -173,7 +238,7 @@ def report_finished(finished):
 def test_each_completed_run_checks_the_install(tray, tmp_path, monkeypatch):
     monkeypatch.setattr(tray_app, "PACKAGE_DIR", tmp_path)
     (tmp_path / "app.py").write_text("a")
-    tray.installed = tray_app.install_signature()
+    tray.installed = tray_app.installed_version()
     tray.seen_report, tray.last_finished = False, None
     restarts = []
     monkeypatch.setattr(tray_app, "restart", lambda: restarts.append(1))
@@ -185,7 +250,7 @@ def test_each_completed_run_checks_the_install(tray, tmp_path, monkeypatch):
     tray.apply_report(report_finished("t2"))  # new run, install changed
     assert restarts == [1]
     restarts.clear()
-    tray.installed = tray_app.install_signature()
+    tray.installed = tray_app.installed_version()
     tray.apply_report(report_finished("t3"))  # new run, install unchanged
     assert not restarts
 
