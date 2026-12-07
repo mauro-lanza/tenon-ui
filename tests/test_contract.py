@@ -6,6 +6,7 @@ fails when CI is set."""
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -35,9 +36,11 @@ class Engine:
         self.root = root
         self.env = {**os.environ, **GIT_IDENTITY, "HOME": str(root / "home")}
 
-    def tenon(self, *args: str) -> Result:
-        done = subprocess.run([str(self.root / "bin/tenon"), *args], env=self.env, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=120)
+    def tenon(self, *args: str, stdin: str = "", path_first: Path | None = None) -> Result:
+        """`path_first` is a directory of stub programs that shadow the real ones for this call."""
+        env = {**self.env, "PATH": f"{path_first}:{self.env['PATH']}"} if path_first else self.env
+        done = subprocess.run([str(self.root / "bin/tenon"), *args], env=env, capture_output=True, text=True,
+                              input=stdin, timeout=120)
         return Result(done.returncode, done.stdout, done.stderr)
 
 
@@ -256,3 +259,51 @@ def test_running_current_run_fields_drive_the_view(engine):
 def test_orphans_list_parses(engine):
     result = engine.tenon("orphans", "--json")
     assert result.code == 0 and state.parse_orphans(result.out) == []
+
+
+def sudo_stub(engine: Engine, name: str, body: str) -> Path:
+    directory = engine.root / "stubs" / name
+    directory.mkdir(parents=True)
+    (directory / "sudo").write_text(f"#!/bin/sh\ncat > /dev/null\n{body}\n")
+    (directory / "sudo").chmod(0o755)
+    return directory
+
+
+def password_command() -> tuple[str, ...]:
+    """A command that checks a piped sudo password before doing anything else, on this platform."""
+    if platform.system() == "Darwin":
+        return ("orphans", "remove", "--password-stdin", "no-such-orphan")
+    return ("apply", "--password-stdin")
+
+
+def test_a_wrong_sudo_password_exits_65_and_a_right_one_does_not(engine):
+    wrong = engine.tenon(*password_command(), stdin="wrong\n", path_first=sudo_stub(engine, "refuses", "exit 1"))
+    assert wrong.code == state.EXIT_BAD_PASSWORD == 65
+    assert "incorrect sudo password" in wrong.err
+    assert state.password_outcome(wrong.code) == "retry"
+    right = engine.tenon(*password_command(), stdin="right\n", path_first=sudo_stub(engine, "accepts", "exit 0"))
+    assert right.code != state.EXIT_BAD_PASSWORD
+
+
+CLI_READS = (("version", "--json"), ("status", "--json"), ("capabilities", "--json"), ("layers", "list", "--json"),
+             ("questions", "--json"), ("orphans", "--json"))
+
+
+@pytest.mark.parametrize("command", CLI_READS, ids=" ".join)
+def test_every_cli_output_the_ui_reads_carries_the_uis_schema(engine, command):
+    result = engine.tenon(*command)
+    assert result.code == 0, result.err
+    assert json.loads(result.out)["schema"] == state.SCHEMA_VERSION
+
+
+STATE_FILE_CONSTANTS = {"last_run": ("STATE_SCHEMA_VERSION", state.LAST_RUN_SCHEMA_VERSION),
+                        "manifest": ("MANIFEST_SCHEMA_VERSION", state.MANIFEST_SCHEMA_VERSION),
+                        "history": ("HISTORY_SCHEMA_VERSION", state.HISTORY_SCHEMA_VERSION)}
+
+
+def test_the_state_file_versions_the_ui_reads_match_the_engines(engine):
+    reported = json.loads(engine.tenon("version", "--json").out)["state_schemas"]
+    source = (ENGINE / "callback_plugins/tenon_state.py").read_text()
+    for artifact, (constant, supported) in STATE_FILE_CONSTANTS.items():
+        in_source = int(re.search(rf"^{constant} = (\d+)$", source, re.MULTILINE).group(1))
+        assert reported[artifact] == in_source == supported, artifact

@@ -14,7 +14,11 @@ CLI = Path.home() / ".local/bin/tenon"
 LOG_DIR = Path.home() / ("Library/Logs/tenon" if sys.platform == "darwin" else ".local/state/tenon/logs")
 LISTED_FAILED = 6
 LISTED_CHANGED = 10
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1  # every CLI `--json` output carries this one `schema`
+# The state files the UI reads itself are versioned apart from the CLI and from each other (`schema_version`).
+LAST_RUN_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 1
+HISTORY_SCHEMA_VERSION = 1
 UPDATE_MESSAGE = "Update tenon-ui: tenon reports a newer data format than this app reads"
 
 
@@ -89,6 +93,12 @@ def schema_too_new(data: object) -> bool:
         return False
     schema = data.get("schema")
     return isinstance(schema, int) and schema > SCHEMA_VERSION
+
+
+def state_too_new(entry: object, supported: int) -> bool:
+    """True when a state-file entry carries a `schema_version` newer than the UI's constant for that file."""
+    version = entry.get("schema_version") if isinstance(entry, dict) else None
+    return isinstance(version, int) and version > supported
 
 
 def stderr_tail(text: str, lines: int = 12) -> str:
@@ -380,8 +390,11 @@ def status_problem(code: int, err: str) -> str:
 
 
 def build_view(report: dict | None, history: list[dict], manifest: dict | None, problem: str = "") -> View:
-    if schema_too_new(report):
+    if schema_too_new(report) or state_too_new((report or {}).get("last_run"), LAST_RUN_SCHEMA_VERSION):
         return View(Health.UNKNOWN, None, UPDATE_MESSAGE, "", "", (), (), "", "", None, False, 0, (), "", False, None)
+    history = [entry for entry in history if not state_too_new(entry, HISTORY_SCHEMA_VERSION)]
+    if state_too_new(manifest, MANIFEST_SCHEMA_VERSION):
+        manifest = None
     status = (report or {}).get("last_run")
     warnings = (report or {}).get("warnings") or []
     run = _running(report)

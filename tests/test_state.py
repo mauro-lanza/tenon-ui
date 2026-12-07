@@ -222,6 +222,43 @@ def test_status_warnings_and_problems_reach_the_headline():
     assert status_problem(2, "") == "tenon exited with 2" and status_problem(75, "busy") == ""
 
 
+def test_a_newer_cli_schema_is_refused_with_the_update_message_by_every_reader():
+    from tenon_ui.pages import read_failure
+    from tenon_ui.process import CliResult
+    from tenon_ui.state import UPDATE_MESSAGE, parse_orphans
+
+    newer = {"capabilities": parse_capabilities, "layers": parse_layers, "questions": parse_questions,
+             "orphans": parse_orphans}
+    for key, parse in newer.items():
+        text = json.dumps({"schema": 2, key: []})
+        assert parse(text) is None
+        assert read_failure(CliResult(0, text, ""), parse(text)) == UPDATE_MESSAGE
+        assert parse(json.dumps({"schema": 1, key: []})) == []
+    assert parse_version('{"schema": 2, "engine": {"commit": "x"}, "runtime": {"behind": false}}') is None
+    view = build_view({"schema": 2, "current_run": None, "last_run": None}, [], None)
+    assert (view.health, view.headline) == (Health.UNKNOWN, UPDATE_MESSAGE)
+
+
+def test_state_files_newer_than_the_ui_reads_are_refused_or_skipped():
+    from tenon_ui.state import (HISTORY_SCHEMA_VERSION, LAST_RUN_SCHEMA_VERSION, MANIFEST_SCHEMA_VERSION,
+                                UPDATE_MESSAGE)
+
+    newer_run = run()
+    newer_run["last_run"]["schema_version"] = LAST_RUN_SCHEMA_VERSION + 1
+    assert build_view(newer_run, [], None).headline == UPDATE_MESSAGE
+    current_run = run()
+    current_run["last_run"]["schema_version"] = LAST_RUN_SCHEMA_VERSION
+    assert build_view(current_run, [], None).health is Health.OK
+
+    manifest = {"files": [1, 2], "schema_version": MANIFEST_SCHEMA_VERSION}
+    assert build_view(run(), [], manifest).managed == "Manages 2 files"
+    assert build_view(run(), [], {**manifest, "schema_version": MANIFEST_SCHEMA_VERSION + 1}).managed == ""
+
+    line = {"finished": "2026-11-25T09:00:01", "result": "ok", "duration_seconds": 5, "changed": 0}
+    history = [{**line, "schema_version": HISTORY_SCHEMA_VERSION}, {**line, "schema_version": HISTORY_SCHEMA_VERSION + 1}]
+    assert len(build_view(run(), history, None).runs) == 1
+
+
 def test_log_chunk_prefers_current_log(tmp_path):
     (tmp_path / "2-new.log").write_text("n\n")
     mine = tmp_path / "1-mine.log"
