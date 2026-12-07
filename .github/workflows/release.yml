@@ -108,7 +108,7 @@ jobs:
             echo "- unzipped: $(du -sh dist/Tenon.app | cut -f1), zipped: $(du -h dist/Tenon.zip | cut -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Tenon
           path: dist/Tenon.zip
@@ -125,7 +125,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: Tenon
       - name: Attach to the release
