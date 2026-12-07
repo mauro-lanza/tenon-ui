@@ -12,6 +12,7 @@ tenon-ui = "tenon_ui.app:main"
 
 [dependency-groups]
 dev = ["pytest"]
+release = ["pyinstaller==6.22.3"]
 
 [build-system]
 requires = ["hatchling"]

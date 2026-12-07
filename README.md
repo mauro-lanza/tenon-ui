@@ -21,6 +21,17 @@ The layer owns the single `com.tenon.ui` KeepAlive agent. It runs a shim app at 
 
 The shim's bundle id is the layer var `tenonui_bundle_id` (default `io.github.tenon-ui.shim`; the `tenon_` prefix is reserved for the engine). The release bundle uses a different id, `io.github.<owner>.tenon-ui`, so Launch Services never sees two apps with one id.
 
+## Building Tenon.app
+
+`scripts/build-app.sh` builds `dist/Tenon.app` (PyInstaller `--onedir`, arm64, macOS 13+, executable `Contents/MacOS/tenon-ui`) with the engine's `bootstrap.sh` and `scripts/askpass` in `Contents/Resources/`. Its arguments and environment are documented in the script's header. Nothing else of the engine is bundled: bootstrap clones it after GitHub login. `scripts/smoke-app.sh dist/Tenon.app` launches the result headless.
+
+- **Version:** `CFBundleShortVersionString` is the `pyproject.toml` version and `CFBundleVersion` the commit count, so it rises with every build and restarts a running app after a replacement. `tenon-ui --version` prints it.
+- **Locally:** `scripts/build-app.sh ../tenon main <owner> io.github.<owner>.tenon-ui && scripts/smoke-app.sh dist/Tenon.app`. The signature is ad-hoc, which Apple Silicon requires.
+- **CI:** `.github/workflows/release.yml` runs on `macos-15` for a manual dispatch (input `engine_ref`) and for `v*` tags, smoke-tests the signed (and, when notarized, the notarized) app, uploads `Tenon.zip` and reports its size in the job summary. A dispatch may stay ad-hoc and only produces the artifact. A tag build fails unless the signing and notarization secrets are set, and then attaches the zip to a GitHub release.
+- **A fork sets:** the repository variable `TENON_BUNDLE_ID` (default `io.github.<owner>.tenon-ui`), optionally `TENON_ENGINE_REF` (the engine ref for tag builds, default `main`) and the secret `ENGINE_CHECKOUT_TOKEN` when the engine repo is private.
+- **Signing and notarization** need `APPLE_CERT_P12_BASE64` and `APPLE_CERT_PASSWORD` (a Developer ID Application certificate), `APPLE_TEAM_ID`, and for notarization an App Store Connect API key: `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Every Mach-O file is signed with the hardened runtime, deepest first, then the app; the zip is submitted with `notarytool --wait` and stapled.
+- **Entitlements:** none, to start. If the smoke test fails on a signed build because the hardened runtime killed the app, add `scripts/entitlements.plist` (the build picks it up): `com.apple.security.cs.allow-unsigned-executable-memory` when the crash report names a memory-protection or code-signing kill (Python's ctypes/libffi map writable, executable memory), or `com.apple.security.cs.disable-library-validation` when dyld reports a library with a different Team ID (a bundled library signed by someone else).
+
 ## Develop
 
 ```bash

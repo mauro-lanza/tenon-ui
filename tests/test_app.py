@@ -231,6 +231,13 @@ def test_a_source_install_changed_outside_a_run_waits_for_one(tray, tmp_path, mo
     assert not restarts
 
 
+def test_the_version_flag_prints_the_installed_version_without_starting_qt(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tray_app.sys, "argv", ["tenon-ui", "--version"])
+    frozen_bundle(tmp_path, monkeypatch, "42")
+    assert tray_app.main() == 0
+    assert capsys.readouterr().out == "42\n"
+
+
 def report_finished(finished):
     return {"last_run": {"finished": finished, "mode": "check", "result": "ok"}}
 

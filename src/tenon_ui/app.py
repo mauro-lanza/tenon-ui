@@ -653,6 +653,9 @@ class TrayApp:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        print(installed_version())
+        return 0
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     if sys.platform == "darwin":

@@ -261,6 +261,17 @@ def test_orphans_list_parses(engine):
     assert result.code == 0 and state.parse_orphans(result.out) == []
 
 
+def test_the_engines_bootstrap_takes_the_bundle_stamp_and_still_parses(engine, tmp_path):
+    from test_build import stamp_bootstrap
+
+    stamped = tmp_path / "bootstrap.sh"
+    stamped.write_text(stamp_bootstrap.stamp((ENGINE / "bootstrap.sh").read_text(), "acme", "v9.9.9"))
+    text = stamped.read_text()
+    assert 'ORCH_OWNER="${BOOTSTRAP_OWNER:-acme}"' in text and 'REPO_BRANCH="${BOOTSTRAP_BRANCH:-v9.9.9}"' in text
+    assert subprocess.run(["bash", "-n", str(stamped)]).returncode == 0
+    assert (ENGINE / "scripts/askpass").exists()
+
+
 def sudo_stub(engine: Engine, name: str, body: str) -> Path:
     directory = engine.root / "stubs" / name
     directory.mkdir(parents=True)
