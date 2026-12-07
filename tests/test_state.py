@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from tenon_ui.state import (Health, add_layer_args, answer_args, build_view, failure_message, listed_capabilities,
+                            parse_presets, preset_args,
                             next_log_chunk, parse_capabilities, parse_layers, parse_questions, parse_report,
                             parse_version, password_outcome, pin_args, read_jsonl, remove_layer_args, schedule_line,
                             selection_commands, status_problem)
@@ -61,6 +62,10 @@ def test_write_commands_and_failure_messages():
     assert pin_args("a", "") == ["layers", "pin", "--json", "--unpin", "--", "a"]
     assert remove_layer_args("a") == ["layers", "remove", "--json", "--", "a"]
     assert answer_args("e", "-x") == ["answer", "--json", "--", "e", "-x"]
+    assert preset_args("starter") == ["setup", "--json", "--preset", "starter"]
+    presets = parse_presets('{"schema": 1, "dropped": [], "presets": [{"id": "a", "desc": "A", "layer": "l"}, {"id": "b"}]}')
+    assert [(p.id, p.desc, p.layer) for p in presets] == [("a", "A", "l"), ("b", "", "")]
+    assert parse_presets('{"schema": 2, "presets": []}') is None and parse_presets("nope") is None
     assert failure_message(75, "pid 1 holds the lock") == "tenon is busy, try again"
     assert failure_message(64, "a\nbad value\n") == "a\nbad value"
     assert failure_message(2, "") == "tenon exited with 2"

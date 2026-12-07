@@ -164,6 +164,13 @@ class Question:
 
 
 @dataclass(frozen=True)
+class Preset:
+    id: str
+    desc: str
+    layer: str
+
+
+@dataclass(frozen=True)
 class EngineVersion:
     commit: str
     runtime_behind: bool | None
@@ -204,6 +211,11 @@ def parse_questions(text: str) -> list[Question] | None:
         tuple(str(o) for o in r.get("options") or ()), r.get("layer") or "", _optional_text(r.get("answer"))))
 
 
+def parse_presets(text: str) -> list[Preset] | None:
+    """Parses `tenon presets --json`."""
+    return _parse_rows(text, "presets", lambda r: Preset(r["id"], r.get("desc") or "", r.get("layer") or ""))
+
+
 def parse_version(text: str) -> EngineVersion | None:
     """Parses `tenon version --json`."""
     try:
@@ -232,6 +244,11 @@ def remove_layer_args(name: str) -> list[str]:
 
 def answer_args(question_id: str, value: str) -> list[str]:
     return ["answer", "--json", "--", question_id, value]
+
+
+def preset_args(preset_id: str) -> list[str]:
+    """`tenon setup` arguments that prefill the answers and selections from a preset, without prompts."""
+    return ["setup", "--json", "--preset", preset_id]
 
 
 @dataclass(frozen=True)

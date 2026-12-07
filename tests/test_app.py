@@ -231,6 +231,41 @@ def test_a_source_install_changed_outside_a_run_waits_for_one(tray, tmp_path, mo
     assert not restarts
 
 
+def test_the_welcome_window_opens_only_for_the_bundle_without_a_tenon_command(cli, tray, tmp_path, monkeypatch):
+    missing = tmp_path / "bin/tenon"
+    installed = tmp_path / "tenon"
+    installed.write_text("")
+    bundle = tmp_path / "Tenon.app/Contents"
+    monkeypatch.setattr(tray_app.sys, "executable", str(bundle / "MacOS/tenon-ui"))
+    assert tray_app.first_run_window(False, missing, cli, tray) is None
+    assert tray_app.first_run_window(True, installed, cli, tray) is None
+    cli.calls.clear()
+    window = tray_app.first_run_window(True, missing, cli, tray)
+    assert window.stack.currentIndex() == 0 and window.bootstrap.cli == bundle / "Resources/bootstrap.sh"
+    assert window.askpass == bundle / "Resources/askpass" and cli.calls == [] and cli.streams == []
+
+
+def test_after_the_first_apply_launchds_instance_takes_over_or_this_one_stays_as_the_tray(tray, cli, monkeypatch):
+    class Window:
+        closed = 0
+
+        def close(self):
+            self.closed += 1
+
+    quits = []
+    monkeypatch.setattr(tray_app.QApplication, "quit", staticmethod(lambda: quits.append(1)))
+    monkeypatch.setattr(tray_app.sys, "platform", "darwin")
+    window = Window()
+    cli.calls.clear()
+    monkeypatch.setattr(tray_app, "agent_loaded", lambda: True)
+    tray.refreshing = False
+    tray_app.hand_over_to_tray(window, tray)
+    assert quits == [1] and window.closed == 0 and cli.calls == []
+    monkeypatch.setattr(tray_app, "agent_loaded", lambda: False)
+    tray_app.hand_over_to_tray(window, tray)
+    assert quits == [1] and window.closed == 1 and [args for args, _ in cli.calls] == [["status", "--json"]]
+
+
 def test_the_version_flag_prints_the_installed_version_without_starting_qt(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tray_app.sys, "argv", ["tenon-ui", "--version"])
     frozen_bundle(tmp_path, monkeypatch, "42")

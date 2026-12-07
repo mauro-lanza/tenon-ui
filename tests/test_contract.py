@@ -61,6 +61,8 @@ def make_layer(root: Path) -> Path:
         "  - {id: note, type: text, desc: Note, default: hi}\n"
         "  - {id: flag, type: bool, desc: Flag, default: false}\n"
         "  - {id: quoted, type: bool, desc: Quoted, default: \"true\"}\n")
+    (layer / "presets.yml").write_text(
+        "presets:\n  - {id: starter, desc: Starter, capabilities: [cap-b], answers: {editor: zed}}\n")
     git(layer.parent, "init", "-q", "-b", "main", str(layer))
     git(layer, "add", "-A")
     git(layer, "commit", "-qm", "one")
@@ -318,3 +320,20 @@ def test_the_state_file_versions_the_ui_reads_match_the_engines(engine):
     for artifact, (constant, supported) in STATE_FILE_CONSTANTS.items():
         in_source = int(re.search(rf"^{constant} = (\d+)$", source, re.MULTILINE).group(1))
         assert reported[artifact] == in_source == supported, artifact
+
+
+def test_presets_list_and_prefill_the_setup(engine):
+    result = engine.tenon("presets", "--json")
+    presets = state.parse_presets(result.out)
+    assert result.code == 0 and [(p.id, p.desc, p.layer) for p in presets] == [("starter", "Starter", "alpha")]
+    applied = engine.tenon(*state.preset_args("starter"))
+    report = json.loads(applied.out)
+    assert applied.code == 0 and report["schema"] == state.SCHEMA_VERSION and report["written"] is True
+    assert report["answers"]["editor"] == "zed" and report["selected_capabilities"] == ["cap-b"]
+    assert engine.tenon(*state.preset_args("no-such-preset")).code == state.EXIT_USAGE
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="the first run is macOS-only")
+def test_macos_apply_takes_no_password_so_the_welcome_window_runs_it_plain(engine):
+    refused = engine.tenon("apply", "--password-stdin", stdin="pw\n")
+    assert refused.code == state.EXIT_USAGE and "not used on this platform" in refused.err

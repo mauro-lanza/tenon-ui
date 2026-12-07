@@ -191,6 +191,22 @@ def test_a_finished_stream_survives_its_owner_being_destroyed(qt, tmp_path, monk
     assert problems == []
 
 
+def test_the_stream_removes_the_named_variables_from_the_childs_environment(qt, owner, tmp_path, monkeypatch):
+    monkeypatch.setenv("REDIRECT_ME", "evil")
+    monkeypatch.setenv("KEEP_ME", "1")
+    names = tmp_path / "names"
+    runner = CliRunner(script(tmp_path / "run", f'env | cut -d= -f1 > "{names}"'))
+    ends = []
+    runner.stream([], owner, lambda line: None, ends.append, env={"ADDED": "1", "REDIRECT_ME": "back"},
+                  env_remove=["REDIRECT_ME", "NOT_SET_AT_ALL"])
+    spin(qt, lambda: ends)
+    child = set(names.read_text().split())
+    assert {"KEEP_ME", "ADDED", "REDIRECT_ME"} <= child  # an explicit env entry wins over a removal
+    runner.stream([], owner, lambda line: None, ends.append, env_remove=["REDIRECT_ME"])
+    spin(qt, lambda: len(ends) == 2)
+    assert "REDIRECT_ME" not in set(names.read_text().split()) and "KEEP_ME" in set(names.read_text().split())
+
+
 def test_events_wait_for_their_newline_and_the_stream_ends_on_a_done_event(qt, owner, tmp_path):
     events_path, marker = tmp_path / "events.jsonl", tmp_path / "partial"
     body = (f'printf \'{{"schema":1,"type":"step"\' >> "{events_path}"\n: > "{marker}"\n'

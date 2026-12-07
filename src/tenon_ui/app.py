@@ -23,8 +23,10 @@ from tenon_ui.process import READ_TIMEOUT_MS, WRITE_TIMEOUT_MS, CliResult, CliRu
 from tenon_ui.state import (CLI, LOG_DIR, STATE_DIR, Health, Orphan, View, forget_args, latest_log, load_view,
                             needs_force, needs_password, next_log_chunk, orphan_count, parse_orphans, parse_report,
                             parse_results, parse_version, password_outcome, remove_args, status_problem)
+from tenon_ui.welcome import WelcomeWindow
 
 AGENT_LABEL = "com.tenon.ui"  # the label of the layer's agent in vars/Darwin.yml; tests/test_layer.py keeps them equal
+SUDO = Path("/usr/bin/sudo")
 LOG_MAX_LINES = 20_000
 DEBOUNCE_MS = 500
 FALLBACK_MS = 60_000
@@ -377,16 +379,37 @@ def restart() -> None:
     os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
+def agent_loaded() -> bool:
+    target = f"gui/{os.getuid()}/{AGENT_LABEL}"
+    return subprocess.run(["launchctl", "print", target], capture_output=True).returncode == 0
+
+
 def quit_app() -> None:
     """Quit; on macOS also unload the KeepAlive agent so launchd does not relaunch us."""
-    if sys.platform == "darwin":
-        target = f"gui/{os.getuid()}/{AGENT_LABEL}"
-        loaded = subprocess.run(["launchctl", "print", target], capture_output=True).returncode == 0
-        if loaded:
-            # Detached: bootout terminates this process.
-            subprocess.Popen(["launchctl", "bootout", target], start_new_session=True)
-            return
+    if sys.platform == "darwin" and agent_loaded():
+        # Detached: bootout terminates this process.
+        subprocess.Popen(["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT_LABEL}"], start_new_session=True)
+        return
     QApplication.quit()
+
+
+def hand_over_to_tray(window: QWidget, tray: TrayApp) -> None:
+    """After the first apply: if it deployed the KeepAlive agent, launchd's instance is the tray and this one quits;
+    otherwise this instance is the tray (it already runs one), so the window closes and the tray refreshes at once."""
+    if sys.platform == "darwin" and agent_loaded():
+        QApplication.quit()
+    else:
+        window.close()
+        tray.refresh()
+
+
+def first_run_window(frozen: bool, cli_path: Path, runner: CliRunner, tray: TrayApp) -> WelcomeWindow | None:
+    """The welcome window, only for the bundle (frozen) while the tenon command is not installed."""
+    if not frozen or cli_path.exists():
+        return None
+    resources = Path(sys.executable).parents[1] / "Resources"
+    window = WelcomeWindow(resources, runner, CliRunner(SUDO), lambda: hand_over_to_tray(window, tray))
+    return window
 
 
 class TrayApp:
@@ -660,7 +683,12 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     if sys.platform == "darwin":
         hide_dock_icon()
-    tray = TrayApp(app, CliRunner(CLI))  # noqa: F841  (kept alive for the event loop)
+    runner = CliRunner(CLI)
+    tray = TrayApp(app, runner)  # noqa: F841  (kept alive for the event loop)
+    welcome = first_run_window(getattr(sys, "frozen", False), CLI, runner, tray)
+    if welcome is not None:
+        print("tenon-ui: first run, opening the welcome window", file=sys.stderr, flush=True)
+        activate_window(welcome)
     return app.exec()
 
 

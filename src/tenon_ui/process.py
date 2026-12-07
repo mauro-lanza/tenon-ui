@@ -7,7 +7,7 @@ import json
 import os
 import signal
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,7 +114,7 @@ class Stream(QObject):
 
     def __init__(self, runner: "CliRunner", args: list[str], owner: QObject, on_line: Callable[[str], None],
                  on_done: Callable[[StreamEnd], None], stdin: bytes | None, env: Mapping[str, str] | None,
-                 events: Events | None) -> None:
+                 env_remove: Collection[str], events: Events | None) -> None:
         super().__init__(runner)
         self.running = True
         self._on_line, self._on_done, self._events = on_line, on_done, events
@@ -126,9 +126,11 @@ class Stream(QObject):
 
         self._process = process = QProcess(self)
         process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
-        if env:
+        if env or env_remove:
             environment = QProcessEnvironment.systemEnvironment()
-            for key, value in env.items():
+            for key in env_remove:
+                environment.remove(key)
+            for key, value in (env or {}).items():
                 environment.insert(key, value)
             process.setProcessEnvironment(environment)
         if stdin is None:
@@ -289,5 +291,5 @@ class CliRunner(QObject):
 
     def stream(self, args: list[str], owner: QObject, on_line: Callable[[str], None],
                on_done: Callable[[StreamEnd], None], stdin: bytes | None = None, env: Mapping[str, str] | None = None,
-               events: Events | None = None) -> Stream:
-        return Stream(self, args, owner, on_line, on_done, stdin, env, events)
+               env_remove: Collection[str] = (), events: Events | None = None) -> Stream:
+        return Stream(self, args, owner, on_line, on_done, stdin, env, env_remove, events)

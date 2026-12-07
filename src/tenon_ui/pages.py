@@ -164,6 +164,7 @@ class LayersPage(QWidget):
     """The layers in machine.yml: add, pin and remove go through `tenon layers`; `changed` fires after each write."""
 
     changed = Signal()
+    loaded = Signal()
     COLUMNS = ["Layer", "Repository", "Priority", "Ref", "Synced"]
 
     def __init__(self, runner: CliRunner) -> None:
@@ -212,6 +213,7 @@ class LayersPage(QWidget):
         for column in range(len(self.COLUMNS)):
             self.tree.resizeColumnToContents(column)
         self.status.setText(f"{len(layers)} layer(s)")
+        self.loaded.emit()
 
     def chosen(self) -> Layer | None:
         row = self.tree.indexOfTopLevelItem(self.tree.currentItem()) if self.tree.currentItem() else -1

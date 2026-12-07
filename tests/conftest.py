@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QProcess
 from PySide6.QtWidgets import QApplication
 
 from tenon_ui import app as tray_app
-from tenon_ui import pages, process
+from tenon_ui import pages, process, welcome
 
 KEPT: list = []
 
@@ -28,7 +28,7 @@ def pytest_configure(config):
     gc.disable()
     for cls in (tray_app.TrayApp, tray_app.OrphansWindow, tray_app.SettingsWindow, tray_app.LogWindow,
                 process.CliRunner, process.Stream, pages.CapabilitiesPage, pages.LayersPage, pages.QuestionsPage,
-                pages.AddLayerDialog):
+                pages.AddLayerDialog, welcome.WelcomeWindow):
         cls.__init__ = keeping(cls.__init__)
 
 
@@ -64,16 +64,18 @@ class FakeCli:
     def __init__(self):
         self.calls = []
         self.timeouts = []
+        self.stdins = []
         self.streams = []
 
     def run(self, args, on_done, owner, timeout_ms, stdin=None):
         self.calls.append((args, on_done))
         self.timeouts.append(timeout_ms)
+        self.stdins.append(stdin)
 
     def finish(self, n, code, out="", err=""):
         self.calls[n][1](process.CliResult(code, out, err))
 
-    def stream(self, args, owner, on_line, on_done, stdin=None, env=None, events=None):
+    def stream(self, args, owner, on_line, on_done, stdin=None, env=None, env_remove=(), events=None):
         self.streams.append(FakeStream(args, on_line, on_done, stdin, env, events))
         return self.streams[-1]
 
