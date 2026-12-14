@@ -19,7 +19,7 @@ def test_the_agent_label_in_the_app_is_the_layers():
 
 
 def test_the_agent_runs_the_shim_the_capability_deploys():
-    program = re.search(r"program: \"(.+)\"", layer_text("vars/Darwin.yml")).group(1)
+    program = re.search(r"program: ['\"](.+)['\"]", layer_text("vars/Darwin.yml")).group(1)
     assert f'dest: "{program}"' in layer_text("capabilities.yml")
 
 
