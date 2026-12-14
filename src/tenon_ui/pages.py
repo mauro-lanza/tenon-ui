@@ -6,14 +6,15 @@ Every write goes through the tenon CLI; the pages parse its `--json` output and 
 import json
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tenon_ui.process import READ_TIMEOUT_MS, WRITE_TIMEOUT_MS, CliResult, CliRunner
-from tenon_ui.state import (EXIT_BUSY, UPDATE_MESSAGE, Capability, Layer, Question, add_layer_args, answer_args,
-                            failure_message, listed_capabilities, parse_capabilities, parse_layers, parse_questions,
-                            pin_args, remove_layer_args, schema_too_new, selection_commands)
+from tenon_ui.state import (EXIT_BUSY, UPDATE_MESSAGE, Capability, Explanation, Layer, Question, add_layer_args,
+                            answer_args, explain_args, failure_message, listed_capabilities, parse_capabilities,
+                            parse_explain, parse_layers, parse_questions, pin_args, remove_layer_args, schema_too_new,
+                            selection_commands)
 
 
 def show_failure(parent: QWidget | None, result: CliResult) -> None:
@@ -35,6 +36,64 @@ def read_failure(result: CliResult, parsed: object) -> str | None:
     return UPDATE_MESSAGE if too_new else "Could not read the answer from tenon"
 
 
+class ExplainDialog(QDialog):
+    """Every definition of one key across the layers, winner first; disables and lock bypasses are marked."""
+
+    def __init__(self, parent: QWidget | None, explanation: Explanation) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Where does '{explanation.key}' come from?")
+        self.tree = QTreeWidget(columnCount=4)
+        self.tree.setHeaderLabels(["Layer", "File", "Action", "Value"])
+        self.tree.setRootIsDecorated(False)
+        for match in explanation.matches:
+            heading = QTreeWidgetItem([f"{match.kind} '{explanation.key}'", "", "", f"= {match.value}"])
+            self.tree.addTopLevelItem(heading)
+            for rank, definition in enumerate(match.definitions):
+                action = definition.action + (" (winner)" if rank == 0 else "")
+                row = QTreeWidgetItem([definition.layer, definition.file, action, definition.value])
+                if definition.flagged:
+                    for column in range(4):
+                        row.setForeground(column, self.palette().link())
+                heading.addChild(row)
+            heading.setExpanded(True)
+        for column in range(3):
+            self.tree.resizeColumnToContents(column)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tree)
+        layout.addWidget(buttons)
+        self.resize(760, 420)
+
+
+def attach_explain(tree: QTreeWidget, runner: CliRunner, owner: QWidget) -> None:
+    """Adds a 'Where does this come from?' context action to `tree`, keyed by the first column of the clicked row."""
+    tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+    def on_menu(position: QPoint) -> None:
+        item = tree.itemAt(position)
+        if item is None:
+            return
+        menu = QMenu(tree)
+        menu.addAction("Where does this come from?", lambda: runner.run(
+            explain_args(item.text(0)), lambda result: on_explained(owner, result), owner, READ_TIMEOUT_MS))
+        menu.exec(tree.viewport().mapToGlobal(position))
+
+    tree.customContextMenuRequested.connect(on_menu)
+
+
+def on_explained(owner: QWidget, result: CliResult) -> None:
+    if result.code != 0:
+        show_failure(owner, result)
+        return
+    explanation = parse_explain(result.out)
+    problem = read_failure(result, explanation)
+    if problem:
+        QMessageBox.critical(owner, "tenon", problem)
+    else:
+        ExplainDialog(owner, explanation).exec()
+
+
 class CapabilitiesPage(QWidget):
     """Checkbox per capability; Apply writes the selection diff through the CLI, then offers a run."""
 
@@ -52,6 +111,7 @@ class CapabilitiesPage(QWidget):
         self.tree.setHeaderLabels(["Capability", "Description", "Layer", ""])
         self.tree.setRootIsDecorated(False)
         self.tree.itemChanged.connect(self.keep_unavailable_unticked)
+        attach_explain(self.tree, runner, self)
         self.apply_button = QPushButton("Apply")
         self.apply_button.clicked.connect(self.save)
         note = QLabel("Deselecting a capability stops managing it; nothing is uninstalled.")
@@ -267,6 +327,7 @@ class QuestionsPage(QWidget):
         self.tree.setHeaderLabels(self.COLUMNS)
         self.tree.setRootIsDecorated(False)
         self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
+        attach_explain(self.tree, runner, self)
         self.status = QLabel("Loading\u2026")
         self.edit_button = QPushButton("Edit\u2026")
         self.edit_button.clicked.connect(self.edit)

@@ -1,0 +1,1 @@
+{"schema": 1, "key": "snippet:00-path.zsh", "matches": [{"kind": "snippet", "value": "/Users/mauro.lanza/.local/share/tenon/layers/public/files/shell/00-path.zsh.j2", "definitions": [{"layer": "public", "file": "files/shell/00-path.zsh.j2", "action": "set", "value": "/Users/mauro.lanza/.local/share/tenon/layers/public/files/shell/00-path.zsh.j2"}]}]}

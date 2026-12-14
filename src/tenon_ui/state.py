@@ -227,6 +227,54 @@ def parse_version(text: str) -> EngineVersion | None:
         return None
 
 
+@dataclass(frozen=True)
+class Definition:
+    layer: str
+    file: str
+    action: str
+    value: str
+
+    @property
+    def flagged(self) -> bool:
+        return self.action in ("disable", "lock-bypass")
+
+
+@dataclass(frozen=True)
+class ExplainMatch:
+    kind: str
+    value: str
+    definitions: tuple[Definition, ...]
+
+
+@dataclass(frozen=True)
+class Explanation:
+    key: str
+    matches: tuple[ExplainMatch, ...]
+
+
+def _shown_value(value: object, limit: int = 300) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def parse_explain(text: str) -> Explanation | None:
+    """Parses `tenon explain KEY --json`, each match's definitions winner first; None when it is not that or the schema is too new."""
+    try:
+        data = json.loads(text)
+        if schema_too_new(data):
+            return None
+        return Explanation(str(data["key"]), tuple(
+            ExplainMatch(m["kind"], _shown_value(m["value"]), tuple(
+                Definition(d["layer"], d["file"], d["action"], _shown_value(d["value"])) for d in m["definitions"]))
+            for m in data["matches"]))
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+
+
+def explain_args(key: str) -> list[str]:
+    return ["explain", "--json", "--", key]
+
+
 def add_layer_args(name: str, repo: str, priority: str, ref: str) -> list[str]:
     """`tenon layers add` arguments; a blank priority or ref is left to the engine's default."""
     return ["layers", "add", "--json", *(["--priority", priority] if priority else []),

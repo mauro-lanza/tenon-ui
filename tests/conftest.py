@@ -28,7 +28,7 @@ def pytest_configure(config):
     gc.disable()
     for cls in (tray_app.TrayApp, tray_app.OrphansWindow, tray_app.SettingsWindow, tray_app.LogWindow,
                 process.CliRunner, process.Stream, pages.CapabilitiesPage, pages.LayersPage, pages.QuestionsPage,
-                pages.AddLayerDialog, welcome.WelcomeWindow):
+                pages.AddLayerDialog, pages.ExplainDialog, welcome.WelcomeWindow):
         cls.__init__ = keeping(cls.__init__)
 
 
