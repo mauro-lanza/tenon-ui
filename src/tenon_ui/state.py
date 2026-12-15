@@ -141,7 +141,6 @@ def selection_commands(selected: set[str], wanted: set[str], offerable: set[str]
 class Layer:
     name: str
     repo: str
-    priority: int
     ref: str | None
     synced: bool
 
@@ -199,8 +198,8 @@ def _parse_rows(text: str, key: str, build) -> list | None:
 
 
 def parse_layers(text: str) -> list[Layer] | None:
-    """Parses `tenon layers list --json`, in the engine's order (lowest priority first)."""
-    return _parse_rows(text, "layers", lambda r: Layer(r["name"], r["repo"], int(r["priority"]),
+    """Parses `tenon layers list --json`, in merge order (the last wins)."""
+    return _parse_rows(text, "layers", lambda r: Layer(r["name"], r["repo"],
                                                       _optional_text(r.get("ref")), bool(r.get("synced"))))
 
 
@@ -236,7 +235,7 @@ class Definition:
 
     @property
     def flagged(self) -> bool:
-        return self.action in ("disable", "lock-bypass")
+        return self.action == "disable"
 
 
 @dataclass(frozen=True)
@@ -275,10 +274,9 @@ def explain_args(key: str) -> list[str]:
     return ["explain", "--json", "--", key]
 
 
-def add_layer_args(name: str, repo: str, priority: str, ref: str) -> list[str]:
-    """`tenon layers add` arguments; a blank priority or ref is left to the engine's default."""
-    return ["layers", "add", "--json", *(["--priority", priority] if priority else []),
-            *(["--ref", ref] if ref else []), "--", name, repo]
+def add_layer_args(name: str, repo: str, ref: str) -> list[str]:
+    """`tenon layers add` arguments; a blank ref follows the default branch."""
+    return ["layers", "add", "--json", *(["--ref", ref] if ref else []), "--", name, repo]
 
 
 def pin_args(name: str, ref: str) -> list[str]:

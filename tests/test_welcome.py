@@ -211,7 +211,7 @@ def test_setup_offers_presets_and_continues_only_with_a_layer(make_window, cli):
         {"id": "starter", "desc": "Starter", "capabilities": [], "answers": {}, "layer": "alpha"}]}))
     assert window.setup_page.presets.currentData() == "starter" and window.setup_page.preset_button.isEnabled()
     cli.finish(by_command["layers"], 0, json.dumps({"schema": 1, "layers": [
-        {"name": "alpha", "repo": "r", "priority": 10, "ref": None, "synced": True}]}))
+        {"name": "alpha", "repo": "r", "ref": None, "synced": True}]}))
     assert window.setup_page.continue_button.isEnabled()
 
     before = len(cli.calls)

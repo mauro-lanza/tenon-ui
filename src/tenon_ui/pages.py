@@ -37,7 +37,7 @@ def read_failure(result: CliResult, parsed: object) -> str | None:
 
 
 class ExplainDialog(QDialog):
-    """Every definition of one key across the layers, winner first; disables and lock bypasses are marked."""
+    """Every definition of one key across the layers, winner first; disables are marked."""
 
     def __init__(self, parent: QWidget | None, explanation: Explanation) -> None:
         super().__init__(parent)
@@ -203,10 +203,9 @@ class AddLayerDialog(QDialog):
         self.setWindowTitle("Add layer")
         self.name = QLineEdit()
         self.repo = QLineEdit(placeholderText="git URL or path")
-        self.priority = QLineEdit(placeholderText="default: above the highest")
         self.ref = QLineEdit(placeholderText="default: the default branch")
         form = QFormLayout()
-        for label, field in (("Name", self.name), ("Repository", self.repo), ("Priority", self.priority), ("Ref", self.ref)):
+        for label, field in (("Name", self.name), ("Repository", self.repo), ("Ref", self.ref)):
             form.addRow(label, field)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -216,8 +215,7 @@ class AddLayerDialog(QDialog):
         layout.addWidget(buttons)
 
     def args(self) -> list[str]:
-        return add_layer_args(self.name.text().strip(), self.repo.text().strip(), self.priority.text().strip(),
-                              self.ref.text().strip())
+        return add_layer_args(self.name.text().strip(), self.repo.text().strip(), self.ref.text().strip())
 
 
 class LayersPage(QWidget):
@@ -225,7 +223,7 @@ class LayersPage(QWidget):
 
     changed = Signal()
     loaded = Signal()
-    COLUMNS = ["Layer", "Repository", "Priority", "Ref", "Synced"]
+    COLUMNS = ["Layer", "Repository", "Ref", "Synced"]
 
     def __init__(self, runner: CliRunner) -> None:
         super().__init__()
@@ -241,7 +239,7 @@ class LayersPage(QWidget):
         self.buttons["Remove"].clicked.connect(self.remove)
         self.buttons["Refresh"].clicked.connect(self.load)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Higher priority wins. Removing a layer also drops the answers and selections only it declared."), 1)
+        row.addWidget(QLabel("Listed in merge order: a later layer wins. Removing a layer also drops the answers and selections only it declared."), 1)
         for button in self.buttons.values():
             row.addWidget(button)
         layout = QVBoxLayout(self)
@@ -269,7 +267,7 @@ class LayersPage(QWidget):
         self.tree.clear()
         for layer in layers:
             self.tree.addTopLevelItem(QTreeWidgetItem(
-                [layer.name, layer.repo, str(layer.priority), layer.ref or "", "yes" if layer.synced else "no"]))
+                [layer.name, layer.repo, layer.ref or "", "yes" if layer.synced else "no"]))
         for column in range(len(self.COLUMNS)):
             self.tree.resizeColumnToContents(column)
         self.status.setText(f"{len(layers)} layer(s)")

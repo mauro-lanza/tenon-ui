@@ -11,8 +11,8 @@ from tenon_ui.state import UPDATE_MESSAGE
 
 CAPS = ('{"capabilities":[{"id":"b","desc":"B tool","layer":"public","selected":false,"active":false},'
         '{"id":"a","desc":"A tool","layer":"public","selected":true,"active":true}]}')
-LAYERS = ('{"schema": 1, "layers": [{"name": "a", "repo": "r", "priority": 10, "ref": null, "synced": true},'
-          '{"name": "b", "repo": "s", "priority": 20, "ref": "v1", "synced": true}]}')
+LAYERS = ('{"schema": 1, "layers": [{"name": "a", "repo": "r", "ref": null, "synced": true},'
+          '{"name": "b", "repo": "s", "ref": "v1", "synced": true}]}')
 QUESTIONS = ('{"schema": 1, "questions": [{"id": "editor", "type": "select", "desc": "Editor", "default": "vim", '
              '"options": ["vim", "zed"], "layer": "a", "answer": null},'
              '{"id": "email", "type": "text", "desc": "Email", "default": "a@b.c", "options": null, "layer": "a", "answer": "x@y.z"}]}')
@@ -96,7 +96,7 @@ def test_layers_page_lists_and_writes_through_the_cli(cli, monkeypatch):
     page.changed.connect(lambda: changed.append(1))
     page.on_loaded(CliResult(0, LAYERS, ""))
     assert [page.tree.topLevelItem(i).text(0) for i in range(2)] == ["a", "b"]
-    assert page.tree.topLevelItem(1).text(3) == "v1"
+    assert page.tree.topLevelItem(1).text(2) == "v1"
 
     page.tree.setCurrentItem(page.tree.topLevelItem(1))
     monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", True)))

@@ -25,7 +25,7 @@ def test_parses_a_question_a_var_and_a_snippet():
     assert [(d.layer, d.file, d.action) for d in question.matches[0].definitions] == [("public", "questions.yml", "set")]
 
     var = parse_explain(fixture("opencode_permissions"))
-    assert [(d.layer, d.action) for d in var.matches[0].definitions] == [("work", "append"), ("public", "set")]
+    assert [(d.layer, d.action) for d in var.matches[0].definitions] == [("work", "merge"), ("public", "set")]
     assert var.matches[0].value.startswith('[{"action": "shell"')
 
     snippet = parse_explain(fixture("snippet_00-path_zsh"))
@@ -38,9 +38,9 @@ def test_long_values_are_shortened():
     assert all(len(d.value) <= 300 for d in repositories.matches[0].definitions)
 
 
-def test_disable_and_lock_bypass_are_flagged():
-    definitions = parse_explain(synthetic("lock-bypass", "disable", "override", "set")).matches[0].definitions
-    assert [d.flagged for d in definitions] == [True, True, False, False]
+def test_disable_is_flagged():
+    definitions = parse_explain(synthetic("disable", "override", "merge", "set")).matches[0].definitions
+    assert [d.flagged for d in definitions] == [True, False, False, False]
 
 
 def test_schema_too_new_and_garbage_do_not_parse():
@@ -72,9 +72,9 @@ def test_schema_too_new_shows_the_update_hint(qt, monkeypatch):
 
 
 def test_dialog_lists_definitions_winner_first_with_flags(qt):
-    dialog = pages.ExplainDialog(None, parse_explain(synthetic("lock-bypass", "set")))
+    dialog = pages.ExplainDialog(None, parse_explain(synthetic("disable", "set")))
     heading = dialog.tree.topLevelItem(0)
-    assert [heading.child(i).text(2) for i in range(2)] == ["lock-bypass (winner)", "set"]
+    assert [heading.child(i).text(2) for i in range(2)] == ["disable (winner)", "set"]
     assert heading.child(0).foreground(0) != heading.child(1).foreground(0)
 
 

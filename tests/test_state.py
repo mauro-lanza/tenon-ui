@@ -32,9 +32,9 @@ def test_offerable_parsing_listing_and_selection_guard():
 
 
 def test_layers_questions_and_version_parsing():
-    layers = parse_layers('{"schema": 1, "layers": [{"name": "a", "repo": "r", "priority": 10, "ref": null, "synced": true},'
-                          '{"name": "b", "repo": "s", "priority": 20, "ref": "v1", "synced": false}]}')
-    assert [(l.name, l.priority, l.ref, l.synced) for l in layers] == [("a", 10, None, True), ("b", 20, "v1", False)]
+    layers = parse_layers('{"schema": 1, "layers": [{"name": "a", "repo": "r", "ref": null, "synced": true},'
+                          '{"name": "b", "repo": "s", "ref": "v1", "synced": false}]}')
+    assert [(l.name, l.ref, l.synced) for l in layers] == [("a", None, True), ("b", "v1", False)]
     questions = parse_questions('{"schema": 1, "questions": [{"id": "e", "type": "select", "desc": "E", "default": "vim", '
                                 '"options": ["vim", "zed"], "validate": null, "layer": "a", "answer": null},'
                                 '{"id": "f", "type": "bool", "desc": "F", "default": false, "options": null, "layer": "a", "answer": "true"}]}')
@@ -56,8 +56,8 @@ def test_json_booleans_become_lowercase_text():
 
 
 def test_write_commands_and_failure_messages():
-    assert add_layer_args("a", "r", "", "") == ["layers", "add", "--json", "--", "a", "r"]
-    assert add_layer_args("a", "r", "5", "v1") == ["layers", "add", "--json", "--priority", "5", "--ref", "v1", "--", "a", "r"]
+    assert add_layer_args("a", "r", "") == ["layers", "add", "--json", "--", "a", "r"]
+    assert add_layer_args("a", "r", "v1") == ["layers", "add", "--json", "--ref", "v1", "--", "a", "r"]
     assert pin_args("a", "v1") == ["layers", "pin", "--json", "--", "a", "v1"]
     assert pin_args("a", "") == ["layers", "pin", "--json", "--unpin", "--", "a"]
     assert remove_layer_args("a") == ["layers", "remove", "--json", "--", "a"]

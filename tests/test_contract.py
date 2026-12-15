@@ -51,7 +51,7 @@ def git(directory: Path, *args: str) -> None:
 def make_layer(root: Path) -> Path:
     layer = root / "src/alpha"
     layer.mkdir(parents=True)
-    (layer / "layer.yml").write_text("name: alpha\nschema_version: 3\n")
+    (layer / "layer.yml").write_text("name: alpha\nschema_version: 4\n")
     (layer / "capabilities.yml").write_text(
         "capabilities:\n  - {id: cap-a, desc: A tool, platforms: [Darwin, Linux]}\n"
         "  - {id: cap-b, desc: B tool, platforms: [Darwin, Linux]}\n")
@@ -109,10 +109,10 @@ def test_layers_add_list_and_pin(engine):
     empty = engine.tenon("layers", "list", "--json")
     assert empty.code == 0 and state.parse_layers(empty.out) == []
     source = (engine.root / "alpha-path").read_text()
-    added = engine.tenon(*state.add_layer_args("alpha", source, "", ""))
+    added = engine.tenon(*state.add_layer_args("alpha", source, ""))
     assert added.code == 0, added.err
     layers = state.parse_layers(engine.tenon("layers", "list", "--json").out)
-    assert layers == [state.Layer("alpha", source, 10, None, True)]
+    assert layers == [state.Layer("alpha", source, None, True)]
     assert engine.tenon(*state.pin_args("alpha", "main")).code == 0
     assert state.parse_layers(engine.tenon("layers", "list", "--json").out)[0].ref == "main"
     assert engine.tenon(*state.pin_args("alpha", "")).code == 0
