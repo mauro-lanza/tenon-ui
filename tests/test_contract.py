@@ -51,7 +51,7 @@ def git(directory: Path, *args: str) -> None:
 def make_layer(root: Path) -> Path:
     layer = root / "src/alpha"
     layer.mkdir(parents=True)
-    (layer / "layer.yml").write_text("name: alpha\nschema_version: 2\n")
+    (layer / "layer.yml").write_text("name: alpha\nschema_version: 3\n")
     (layer / "capabilities.yml").write_text(
         "capabilities:\n  - {id: cap-a, desc: A tool, platforms: [Darwin, Linux]}\n"
         "  - {id: cap-b, desc: B tool, platforms: [Darwin, Linux]}\n")

@@ -145,7 +145,7 @@ def test_recent_runs_newest_first_with_log_only_when_it_exists(tmp_path: Path):
     log = tmp_path / "run.log"
     log.write_text("")
     history = [{"finished": "2026-11-24T09:00:01", "result": "ok", "duration_seconds": 5,
-                "changed": 0, "log": str(tmp_path / "pruned.log")},
+                "changed": 0, "log": str(tmp_path / "pruned.log"), "merge": {"vars": {"packages": ["a"]}, "files": 2}},
                {"finished": "2026-11-25T09:00:01", "result": "failed", "duration_seconds": 7,
                 "changed": 2, "partial": True, "log": str(log)}]
     rows = build_view(run(), history, None).runs
